@@ -47,6 +47,34 @@ export function formatTime(isoDate: string, timeZone: string): string {
   }).format(new Date(isoDate));
 }
 
+export function formatDateTime(isoDate: string, timeZone: string): string {
+  const date = new Date(isoDate);
+  const dateLabel = new Intl.DateTimeFormat("ru-RU", {
+    timeZone,
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  })
+    .format(date)
+    .replace(" г.", "");
+  return `${dateLabel}, ${formatTime(isoDate, timeZone)}`;
+}
+
+export function formatRelativeImportTime(
+  isoDate: string,
+  timeZone: string,
+): string {
+  return new Intl.DateTimeFormat("ru-RU", {
+    timeZone,
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  })
+    .format(new Date(isoDate))
+    .replace(" г.", "");
+}
+
 export function formatMonthLabel(dateString: string, _timeZone: string): string {
   const date = new Date(`${dateString.slice(0, 7)}-15T12:00:00Z`);
   const label = new Intl.DateTimeFormat("ru-RU", {

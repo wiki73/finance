@@ -32,7 +32,7 @@ model Expense {
   spentAt    DateTime
   categoryId String
   category   Category  @relation(fields: [categoryId], references: [id], onDelete: Restrict)
-  /// A future receipt can be attached to an expense after OCR/parsing.
+  /// Receipts can be attached automatically (email import) or manually.
   receipts   Receipt[]
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt
@@ -49,18 +49,35 @@ enum ReceiptStatus {
 }
 
 model Receipt {
-  id        String        @id @default(cuid())
+  id                String        @id @default(cuid())
   /// Optional so a receipt can be uploaded and parsed before an expense is created.
-  expenseId String?
-  expense   Expense?      @relation(fields: [expenseId], references: [id], onDelete: SetNull)
-  rawText   String?
-  imageUrl  String?
-  status    ReceiptStatus @default(PENDING)
-  createdAt DateTime      @default(now())
-  items     ReceiptItem[]
+  expenseId         String?
+  expense           Expense?      @relation(fields: [expenseId], references: [id], onDelete: SetNull)
+  /// RFC Message-ID (or a stable IMAP fallback) used to avoid importing the same email twice.
+  externalMessageId String?       @unique
+  senderEmail       String?
+  subject           String?
+  receivedAt        DateTime?
+  rawText           String?
+  imageUrl          String?
+  status            ReceiptStatus @default(PENDING)
+  /// Fiscal receipt number fields from the receipt email.
+  fn                String?
+  fd                String?
+  fpd               String?
+  /// Set only when parsing succeeded (or the receipt was linked manually).
+  parsedAt          DateTime?
+  /// Human-readable reason for PENDING/FAILED receipts.
+  parseError        String?
+  createdAt         DateTime      @default(now())
+  items             ReceiptItem[]
 
+  /// PostgreSQL keeps multiple NULL values, so this constraint only applies to
+  /// receipts that contain the full fiscal triple.
+  @@unique([fn, fd, fpd])
   @@index([expenseId])
   @@index([status])
+  @@index([receivedAt])
   @@map("receipts")
 }
 
@@ -74,6 +91,8 @@ model ReceiptItem {
   price     Int
   /// Line total in minor currency units.
   total     Int
+  /// Position keeps the order of items exactly as they appeared in the receipt.
+  position  Int      @default(0)
   createdAt DateTime @default(now())
 
   @@index([receiptId])

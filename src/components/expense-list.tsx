@@ -4,7 +4,14 @@ import { useMemo, useState, type CSSProperties } from "react";
 import { useRouter } from "next/navigation";
 
 import { ExpenseEditDialog } from "@/components/expense-edit-dialog";
-import { PencilIcon, SpinnerIcon, TrashIcon, WalletIcon } from "@/components/icons";
+import { ExpenseReceiptDialog } from "@/components/expense-receipt-dialog";
+import {
+  PencilIcon,
+  ReceiptIcon,
+  SpinnerIcon,
+  TrashIcon,
+  WalletIcon,
+} from "@/components/icons";
 import { Modal } from "@/components/modal";
 import { parseApiError } from "@/lib/api/client";
 import { getZonedDateOnly, toDateOnlyString } from "@/lib/dates";
@@ -33,6 +40,7 @@ export function ExpenseList({
 }: ExpenseListProps) {
   const router = useRouter();
   const [editing, setEditing] = useState<ExpenseDTO | null>(null);
+  const [receiptExpense, setReceiptExpense] = useState<ExpenseDTO | null>(null);
   const [deleting, setDeleting] = useState<ExpenseDTO | null>(null);
   const [deletePending, setDeletePending] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -125,7 +133,32 @@ export function ExpenseList({
                   </span>
 
                   <div className="expense-copy">
-                    <h4>{expense.merchant}</h4>
+                    <div className="expense-title-line">
+                      {expense.receipt ? (
+                        <button
+                          type="button"
+                          className="expense-merchant-button"
+                          onClick={() => setReceiptExpense(expense)}
+                          aria-label={`Открыть чек: ${expense.merchant}`}
+                        >
+                          {expense.merchant}
+                        </button>
+                      ) : (
+                        <h4>{expense.merchant}</h4>
+                      )}
+                      {expense.receipt ? (
+                        <button
+                          type="button"
+                          className="receipt-badge"
+                          onClick={() => setReceiptExpense(expense)}
+                          aria-label={`Чек из почты, позиций: ${expense.receipt.itemCount}`}
+                          title="Расход создан из чека"
+                        >
+                          <ReceiptIcon width={12} height={12} />
+                          Чек
+                        </button>
+                      ) : null}
+                    </div>
                     <p>
                       <span className="expense-category">
                         <span
@@ -197,6 +230,14 @@ export function ExpenseList({
           categories={categories}
           timeZone={timeZone}
           onClose={() => setEditing(null)}
+        />
+      ) : null}
+
+      {receiptExpense ? (
+        <ExpenseReceiptDialog
+          expense={receiptExpense}
+          timeZone={timeZone}
+          onClose={() => setReceiptExpense(null)}
         />
       ) : null}
 

@@ -109,7 +109,7 @@ export function QuickAddForm({
   const categoryError = firstFieldError(fieldErrors, "categoryId");
 
   return (
-    <form className="panel quick-add" onSubmit={handleSubmit} noValidate>
+    <form id="quick-add" className="panel quick-add" onSubmit={handleSubmit} noValidate>
       <div className="panel-heading">
         <div>
           <p className="eyebrow">Быстрая запись</p>

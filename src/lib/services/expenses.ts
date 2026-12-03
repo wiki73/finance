@@ -8,7 +8,13 @@ import type {
   CreateExpenseInput,
   UpdateExpenseInput,
 } from "@/lib/validations/expense";
-import type { ExpenseDTO } from "@/types";
+import type {
+  AttachableExpenseDTO,
+  ExpenseDTO,
+  ExpenseDetailDTO,
+  ReceiptDetailDTO,
+  ReceiptSummaryDTO,
+} from "@/types";
 
 const categorySelect = {
   id: true,
@@ -17,13 +23,71 @@ const categorySelect = {
   icon: true,
 } satisfies Prisma.CategorySelect;
 
+const receiptSummarySelect = {
+  id: true,
+  status: true,
+  subject: true,
+  senderEmail: true,
+  receivedAt: true,
+  parsedAt: true,
+  _count: { select: { items: true } },
+} satisfies Prisma.ReceiptSelect;
+
+const receiptDetailSelect = {
+  id: true,
+  expenseId: true,
+  status: true,
+  subject: true,
+  senderEmail: true,
+  receivedAt: true,
+  parsedAt: true,
+  rawText: true,
+  imageUrl: true,
+  parseError: true,
+  fn: true,
+  fd: true,
+  fpd: true,
+  createdAt: true,
+  items: {
+    orderBy: { position: "asc" },
+    select: {
+      id: true,
+      name: true,
+      quantity: true,
+      price: true,
+      total: true,
+    },
+  },
+} satisfies Prisma.ReceiptSelect;
+
 const expenseInclude = {
   category: { select: categorySelect },
+  receipts: {
+    orderBy: { createdAt: "desc" },
+    take: 1,
+    select: receiptSummarySelect,
+  },
 } satisfies Prisma.ExpenseInclude;
 
-type ExpenseWithCategory = Prisma.ExpenseGetPayload<{
+const expenseDetailInclude = {
+  category: { select: categorySelect },
+  receipts: {
+    orderBy: { createdAt: "desc" },
+    take: 1,
+    select: receiptDetailSelect,
+  },
+} satisfies Prisma.ExpenseInclude;
+
+type ExpenseWithRelations = Prisma.ExpenseGetPayload<{
   include: typeof expenseInclude;
 }>;
+
+type ExpenseWithReceiptDetail = Prisma.ExpenseGetPayload<{
+  include: typeof expenseDetailInclude;
+}>;
+
+type ReceiptSummarySource = ExpenseWithRelations["receipts"][number];
+type ReceiptDetailSource = ExpenseWithReceiptDetail["receipts"][number];
 
 export function buildExpenseWhere(
   filter: ResolvedExpenseFilter,
@@ -38,7 +102,46 @@ export function buildExpenseWhere(
   };
 }
 
-function toExpenseDTO(expense: ExpenseWithCategory): ExpenseDTO {
+function toReceiptSummary(receipt: ReceiptSummarySource): ReceiptSummaryDTO {
+  return {
+    id: receipt.id,
+    status: receipt.status,
+    subject: receipt.subject,
+    senderEmail: receipt.senderEmail,
+    receivedAt: receipt.receivedAt?.toISOString() ?? null,
+    parsedAt: receipt.parsedAt?.toISOString() ?? null,
+    itemCount: receipt._count.items,
+  };
+}
+
+function toReceiptDetail(receipt: ReceiptDetailSource): ReceiptDetailDTO {
+  return {
+    id: receipt.id,
+    expenseId: receipt.expenseId,
+    status: receipt.status,
+    subject: receipt.subject,
+    senderEmail: receipt.senderEmail,
+    receivedAt: receipt.receivedAt?.toISOString() ?? null,
+    parsedAt: receipt.parsedAt?.toISOString() ?? null,
+    rawText: receipt.rawText,
+    imageUrl: receipt.imageUrl,
+    parseError: receipt.parseError,
+    fn: receipt.fn,
+    fd: receipt.fd,
+    fpd: receipt.fpd,
+    createdAt: receipt.createdAt.toISOString(),
+    itemCount: receipt.items.length,
+    items: receipt.items.map((item) => ({
+      id: item.id,
+      name: item.name,
+      quantity: item.quantity.toString(),
+      price: item.price,
+      total: item.total,
+    })),
+  };
+}
+
+function toExpenseDTO(expense: ExpenseWithRelations): ExpenseDTO {
   return {
     id: expense.id,
     amount: expense.amount,
@@ -48,6 +151,23 @@ function toExpenseDTO(expense: ExpenseWithCategory): ExpenseDTO {
     spentAt: expense.spentAt.toISOString(),
     categoryId: expense.categoryId,
     category: expense.category,
+    receipt: expense.receipts[0] ? toReceiptSummary(expense.receipts[0]) : null,
+    createdAt: expense.createdAt.toISOString(),
+    updatedAt: expense.updatedAt.toISOString(),
+  };
+}
+
+function toExpenseDetailDTO(expense: ExpenseWithReceiptDetail): ExpenseDetailDTO {
+  return {
+    id: expense.id,
+    amount: expense.amount,
+    currency: expense.currency,
+    merchant: expense.merchant,
+    note: expense.note,
+    spentAt: expense.spentAt.toISOString(),
+    categoryId: expense.categoryId,
+    category: expense.category,
+    receipt: expense.receipts[0] ? toReceiptDetail(expense.receipts[0]) : null,
     createdAt: expense.createdAt.toISOString(),
     updatedAt: expense.updatedAt.toISOString(),
   };
@@ -67,14 +187,36 @@ export async function listExpenses(
   return expenses.map(toExpenseDTO);
 }
 
-export async function getExpenseById(id: string): Promise<ExpenseDTO> {
+export async function getExpenseById(id: string): Promise<ExpenseDetailDTO> {
   const expense = await prisma.expense.findUnique({
     where: { id },
-    include: expenseInclude,
+    include: expenseDetailInclude,
   });
 
   if (!expense) throw new NotFoundError("Расход не найден");
-  return toExpenseDTO(expense);
+  return toExpenseDetailDTO(expense);
+}
+
+export async function listAttachableExpenses(
+  limit = 50,
+): Promise<AttachableExpenseDTO[]> {
+  const expenses = await prisma.expense.findMany({
+    where: { receipts: { none: {} } },
+    orderBy: [{ spentAt: "desc" }, { createdAt: "desc" }],
+    take: limit,
+    select: {
+      id: true,
+      merchant: true,
+      amount: true,
+      currency: true,
+      spentAt: true,
+    },
+  });
+
+  return expenses.map((expense) => ({
+    ...expense,
+    spentAt: expense.spentAt.toISOString(),
+  }));
 }
 
 export async function createExpense(input: CreateExpenseInput): Promise<ExpenseDTO> {
@@ -134,7 +276,19 @@ export async function updateExpense(
 
 export async function deleteExpense(id: string): Promise<void> {
   try {
-    await prisma.expense.delete({ where: { id } });
+    await prisma.$transaction([
+      prisma.receipt.updateMany({
+        where: { expenseId: id },
+        data: {
+          expenseId: null,
+          status: "PENDING",
+          parsedAt: null,
+          parseError:
+            "Расход был удалён. Чек сохранён и ждёт ручной привязки к другому расходу",
+        },
+      }),
+      prisma.expense.delete({ where: { id } }),
+    ]);
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
       throw new NotFoundError("Расход не найден");

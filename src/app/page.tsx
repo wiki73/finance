@@ -2,12 +2,23 @@ import { CategoryManager } from "@/components/category-manager";
 import { ExpenseFilters } from "@/components/expense-filters";
 import { ExpenseList } from "@/components/expense-list";
 import { WalletIcon } from "@/components/icons";
+import { ProblemReceipts } from "@/components/problem-receipts";
 import { QuickAddForm } from "@/components/quick-add-form";
+import { ReceiptSyncPanel } from "@/components/receipt-sync-panel";
 import { SummaryCard } from "@/components/summary-card";
 import { APP_TIMEZONE } from "@/lib/config";
+import { toDateOnlyString } from "@/lib/dates";
+import { getAccountingStartDate } from "@/lib/receipts/config";
 import { resolveExpenseFilter, getPresetPeriods } from "@/lib/filters";
 import { listCategories } from "@/lib/services/categories";
-import { listExpenses } from "@/lib/services/expenses";
+import {
+  listAttachableExpenses,
+  listExpenses,
+} from "@/lib/services/expenses";
+import {
+  getReceiptOverview,
+  listProblemReceipts,
+} from "@/lib/services/receipts";
 import { getSummary } from "@/lib/services/summary";
 import {
   expenseQuerySchema,
@@ -40,12 +51,17 @@ export default async function HomePage({ searchParams }: HomePageProps) {
   const query: ExpenseQuery = parsedQuery.success ? parsedQuery.data : {};
   const filter = resolveExpenseFilter(query, APP_TIMEZONE);
   const presetPeriods = getPresetPeriods(APP_TIMEZONE);
+  const accountingStartDate = toDateOnlyString(getAccountingStartDate());
 
-  const [categories, expenses, summary] = await Promise.all([
-    listCategories(),
-    listExpenses(filter),
-    getSummary(filter),
-  ]);
+  const [categories, expenses, summary, receiptOverview, problemReceipts, attachableExpenses] =
+    await Promise.all([
+      listCategories(),
+      listExpenses(filter),
+      getSummary(filter),
+      getReceiptOverview(),
+      listProblemReceipts(20),
+      listAttachableExpenses(50),
+    ]);
 
   function makeFilterHref(values: {
     from?: string;
@@ -112,6 +128,12 @@ export default async function HomePage({ searchParams }: HomePageProps) {
 
         <SummaryCard summary={summary} />
 
+        <ReceiptSyncPanel
+          overview={receiptOverview}
+          timeZone={APP_TIMEZONE}
+          accountingStartDate={accountingStartDate}
+        />
+
         <div className="workspace">
           <aside className="workspace-sidebar">
             <QuickAddForm
@@ -151,6 +173,15 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             />
           </section>
         </div>
+
+        <ProblemReceipts
+          receipts={problemReceipts}
+          totalCount={
+            receiptOverview.counts.PENDING + receiptOverview.counts.FAILED
+          }
+          attachableExpenses={attachableExpenses}
+          timeZone={APP_TIMEZONE}
+        />
       </main>
 
       <footer className="site-footer">

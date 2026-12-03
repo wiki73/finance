@@ -1,0 +1,81 @@
+// Prisma schema for the personal expense tracker.
+// Amounts and receipt item prices are stored as integers in minor currency units
+// (kopecks for RUB) to avoid floating point rounding errors.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Category {
+  id        String    @id @default(cuid())
+  name      String    @unique
+  color     String    @default("#6B7280")
+  icon      String    @default("🏷️")
+  createdAt DateTime  @default(now())
+  expenses  Expense[]
+
+  @@map("categories")
+}
+
+model Expense {
+  id         String    @id @default(cuid())
+  /// Integer amount in minor currency units (e.g. 12550 = 125.50 RUB).
+  amount     Int
+  currency   String    @default("RUB") @db.VarChar(3)
+  merchant   String
+  note       String?
+  spentAt    DateTime
+  categoryId String
+  category   Category  @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  /// A future receipt can be attached to an expense after OCR/parsing.
+  receipts   Receipt[]
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@index([spentAt])
+  @@index([categoryId, spentAt])
+  @@map("expenses")
+}
+
+enum ReceiptStatus {
+  PENDING
+  PARSED
+  FAILED
+}
+
+model Receipt {
+  id        String        @id @default(cuid())
+  /// Optional so a receipt can be uploaded and parsed before an expense is created.
+  expenseId String?
+  expense   Expense?      @relation(fields: [expenseId], references: [id], onDelete: SetNull)
+  rawText   String?
+  imageUrl  String?
+  status    ReceiptStatus @default(PENDING)
+  createdAt DateTime      @default(now())
+  items     ReceiptItem[]
+
+  @@index([expenseId])
+  @@index([status])
+  @@map("receipts")
+}
+
+model ReceiptItem {
+  id        String   @id @default(cuid())
+  receiptId String
+  receipt   Receipt  @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+  name      String
+  quantity  Decimal  @default(1) @db.Decimal(10, 3)
+  /// Unit price in minor currency units.
+  price     Int
+  /// Line total in minor currency units.
+  total     Int
+  createdAt DateTime @default(now())
+
+  @@index([receiptId])
+  @@map("receipt_items")
+}

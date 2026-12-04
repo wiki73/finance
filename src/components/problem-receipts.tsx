@@ -3,7 +3,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 
-import { ReceiptIcon, SpinnerIcon } from "@/components/icons";
+import { ReceiptIcon, RefreshIcon, SpinnerIcon } from "@/components/icons";
 import { Modal } from "@/components/modal";
 import { parseApiError } from "@/lib/api/client";
 import {
@@ -134,7 +134,9 @@ function ProblemReceiptDialog({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [expenseId, setExpenseId] = useState("");
   const [isAttaching, setIsAttaching] = useState(false);
+  const [isReparsing, setIsReparsing] = useState(false);
   const [attachError, setAttachError] = useState<string | null>(null);
+  const [reparseMessage, setReparseMessage] = useState<string | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -165,6 +167,44 @@ function ProblemReceiptDialog({
     void load();
     return () => controller.abort();
   }, [receipt.id]);
+
+  async function handleReparse() {
+    setIsReparsing(true);
+    setAttachError(null);
+    setReparseMessage(null);
+
+    try {
+      const response = await fetch(`/api/receipts/${receipt.id}/reparse`, {
+        method: "POST",
+      });
+
+      if (!response.ok) {
+        const error = await parseApiError(response);
+        setReparseMessage(error.message);
+        return;
+      }
+
+      const payload = (await response.json()) as {
+        data: { outcome: string; reason?: string };
+      };
+
+      if (payload.data.outcome === "imported") {
+        router.refresh();
+        onClose();
+        return;
+      }
+
+      setReparseMessage(
+        payload.data.reason ||
+          "Автоматически распознать чек пока не удалось. Его можно привязать вручную ниже.",
+      );
+      router.refresh();
+    } catch {
+      setReparseMessage("Не удалось связаться с сервером. Попробуйте ещё раз");
+    } finally {
+      setIsReparsing(false);
+    }
+  }
 
   async function handleAttach(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -309,6 +349,35 @@ function ProblemReceiptDialog({
             </details>
           ) : null}
 
+          <div className="reparse-bar">
+            <div>
+              <strong>Попробовать разобрать заново</strong>
+              <p>
+                Пригодится, если чек не распознался из-за ошибки парсера. Для
+                неподдерживаемых ОФД результат останется на ручную проверку.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={handleReparse}
+              disabled={isReparsing || isAttaching}
+            >
+              {isReparsing ? (
+                <SpinnerIcon className="spinner" />
+              ) : (
+                <RefreshIcon width={16} height={16} />
+              )}
+              {isReparsing ? "Разбираем…" : "Переразобрать"}
+            </button>
+          </div>
+
+          {reparseMessage ? (
+            <p className="form-message form-message-error" role="status">
+              {reparseMessage}
+            </p>
+          ) : null}
+
           <form className="attach-form" onSubmit={handleAttach}>
             <div className="attach-head">
               <h3>Привязать к расходу</h3>
@@ -317,21 +386,30 @@ function ProblemReceiptDialog({
 
             {attachableExpenses.length > 0 ? (
               <div className="attach-controls">
-                <label className="field">
-                  <span>Расход</span>
-                  <select
-                    value={expenseId}
-                    onChange={(event) => setExpenseId(event.target.value)}
+                <div className="attach-select-column">
+                  <label className="field">
+                    <span>Расход</span>
+                    <select
+                      value={expenseId}
+                      onChange={(event) => setExpenseId(event.target.value)}
+                    >
+                      <option value="">Выберите расход…</option>
+                      {attachableExpenses.map((expense) => (
+                        <option key={expense.id} value={expense.id}>
+                          {expense.merchant} · {formatMoney(expense.amount, expense.currency)} ·{" "}
+                          {formatDateTime(expense.spentAt, timeZone)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <a
+                    href="#quick-add"
+                    className="text-link attach-new-expense"
+                    onClick={onClose}
                   >
-                    <option value="">Выберите расход…</option>
-                    {attachableExpenses.map((expense) => (
-                      <option key={expense.id} value={expense.id}>
-                        {expense.merchant} · {formatMoney(expense.amount, expense.currency)} ·{" "}
-                        {formatDateTime(expense.spentAt, timeZone)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    Нет подходящего расхода — добавить новый
+                  </a>
+                </div>
                 <button
                   type="submit"
                   className="primary-button"
@@ -344,7 +422,7 @@ function ProblemReceiptDialog({
             ) : (
               <p className="inline-note">
                 Нет расходов без чека.{" "}
-                <a href="#quick-add" className="text-link">
+                <a href="#quick-add" className="text-link" onClick={onClose}>
                   Добавьте расход
                 </a>{" "}
                 — затем вернитесь сюда.

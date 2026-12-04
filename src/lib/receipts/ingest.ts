@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 
 import { APP_TIMEZONE } from "@/lib/config";
 import { startOfZonedDay } from "@/lib/dates";
+import { NotFoundError } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { getAccountingStartDate } from "@/lib/receipts/config";
 import { RECEIPT_CATEGORY_NAMES } from "@/lib/receipts/constants";
@@ -15,6 +16,7 @@ import {
 export type IngestOutcome = {
   outcome: "imported" | "skipped" | "pending" | "failed";
   receiptId?: string;
+  expenseId?: string;
   reason?: string;
 };
 
@@ -32,16 +34,16 @@ function hasFiscalTriple(
 
 async function findExistingByFiscal(
   fiscal: ReceiptFiscalData,
+  excludeReceiptId?: string,
 ): Promise<{ id: string } | null> {
   if (!hasFiscalTriple(fiscal)) return null;
 
-  return prisma.receipt.findUnique({
+  return prisma.receipt.findFirst({
     where: {
-      fn_fd_fpd: {
-        fn: fiscal.fn,
-        fd: fiscal.fd,
-        fpd: fiscal.fpd,
-      },
+      fn: fiscal.fn,
+      fd: fiscal.fd,
+      fpd: fiscal.fpd,
+      ...(excludeReceiptId ? { id: { not: excludeReceiptId } } : {}),
     },
     select: { id: true },
   });
@@ -242,10 +244,194 @@ export async function ingestReceiptEmail(
     return {
       outcome: "imported",
       receiptId: created.receipts[0]?.id,
+      expenseId: created.id,
     };
   } catch (error) {
     if (isUniqueConstraintError(error)) {
       return { outcome: "skipped", reason: "Чек уже был импортирован" };
+    }
+    throw error;
+  }
+}
+
+
+function parsedItemsCreateData(
+  items: Array<{
+    name: string;
+    quantity: string;
+    price: number;
+    total: number;
+  }>,
+) {
+  return items.map((item, index) => ({
+    name: item.name,
+    quantity: item.quantity,
+    price: item.price,
+    total: item.total,
+    position: index,
+  }));
+}
+
+/**
+ * Re-runs the parser against the stored email text. This is used after parser
+ * fixes or for FAILED/PENDING receipts that a user wants to process again.
+ */
+export async function reparseReceipt(receiptId: string): Promise<IngestOutcome> {
+  const existing = await prisma.receipt.findUnique({
+    where: { id: receiptId },
+    select: {
+      id: true,
+      expenseId: true,
+      externalMessageId: true,
+      senderEmail: true,
+      subject: true,
+      receivedAt: true,
+      createdAt: true,
+      rawText: true,
+    },
+  });
+
+  if (!existing) throw new NotFoundError("Чек не найден");
+
+  if (existing.expenseId) {
+    return {
+      outcome: "skipped",
+      receiptId: existing.id,
+      expenseId: existing.expenseId,
+      reason: "Чек уже привязан к расходу",
+    };
+  }
+
+  if (!existing.rawText) {
+    await prisma.receipt.update({
+      where: { id: receiptId },
+      data: {
+        status: "FAILED",
+        parseError: "В сохранённом чеке нет текста для повторного разбора",
+        parsedAt: null,
+      },
+    });
+    return {
+      outcome: "failed",
+      receiptId,
+      reason: "В сохранённом чеке нет текста для повторного разбора",
+    };
+  }
+
+  const email: IncomingReceiptEmail = {
+    externalMessageId:
+      existing.externalMessageId ?? `reparse:${existing.id}`,
+    senderEmail: existing.senderEmail ?? "",
+    subject: existing.subject ?? "",
+    text: existing.rawText,
+    html: null,
+    receivedAt: existing.receivedAt ?? existing.createdAt,
+  };
+
+  const parsed = parseReceiptEmail(email, APP_TIMEZONE);
+
+  if (!parsed.ok) {
+    await prisma.receipt.update({
+      where: { id: receiptId },
+      data: {
+        status: parsed.status,
+        parseError: parsed.reason,
+        parsedAt: null,
+        fn: parsed.fiscal.fn,
+        fd: parsed.fiscal.fd,
+        fpd: parsed.fiscal.fpd,
+        ...(parsed.items.length > 0
+          ? {
+              items: {
+                deleteMany: {},
+                create: parsedItemsCreateData(parsed.items),
+              },
+            }
+          : {}),
+      },
+    });
+
+    return {
+      outcome: parsed.status === "PENDING" ? "pending" : "failed",
+      receiptId,
+      reason: parsed.reason,
+    };
+  }
+
+  const accountingStart = startOfZonedDay(
+    getAccountingStartDate(),
+    APP_TIMEZONE,
+  );
+
+  if (parsed.receipt.spentAt.getTime() < accountingStart.getTime()) {
+    return {
+      outcome: "skipped",
+      receiptId,
+      reason: "Покупка совершена до начала учёта (1 декабря 2026)",
+    };
+  }
+
+  const fiscalDuplicate = await findExistingByFiscal(
+    parsed.receipt.fiscal,
+    receiptId,
+  );
+  if (fiscalDuplicate) {
+    return {
+      outcome: "skipped",
+      receiptId,
+      reason: "Другой чек с такими ФН + ФД + ФПД уже есть в системе",
+    };
+  }
+
+  const categoryId = await resolveReceiptCategory(parsed.receipt.categoryHint);
+
+  try {
+    const created = await prisma.$transaction(async (tx) => {
+      const expense = await tx.expense.create({
+        data: {
+          amount: parsed.receipt.total,
+          currency: parsed.receipt.currency,
+          merchant: parsed.receipt.merchant,
+          note: null,
+          spentAt: parsed.receipt.spentAt,
+          categoryId,
+        },
+        select: { id: true },
+      });
+
+      await tx.receipt.update({
+        where: { id: receiptId },
+        data: {
+          expense: { connect: { id: expense.id } },
+          status: "PARSED",
+          parsedAt: new Date(),
+          parseError: null,
+          rawText: parsed.receipt.rawText,
+          fn: parsed.receipt.fiscal.fn,
+          fd: parsed.receipt.fiscal.fd,
+          fpd: parsed.receipt.fiscal.fpd,
+          items: {
+            deleteMany: {},
+            create: parsedItemsCreateData(parsed.receipt.items),
+          },
+        },
+      });
+
+      return { expenseId: expense.id };
+    });
+
+    return {
+      outcome: "imported",
+      receiptId,
+      expenseId: created.expenseId,
+    };
+  } catch (error) {
+    if (isUniqueConstraintError(error)) {
+      return {
+        outcome: "skipped",
+        receiptId,
+        reason: "Чек с такими фискальными признаками уже импортирован",
+      };
     }
     throw error;
   }

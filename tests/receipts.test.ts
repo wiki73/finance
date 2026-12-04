@@ -82,6 +82,58 @@ test("parses the Beeline OFD receipt template", () => {
   assert.match(result.receipt.rawText, /Итог \| 397\.96/);
 });
 
+test("parses the real line-per-cell Beeline layout and keeps duplicate items", () => {
+  const rawText = `ООО" Агроторг"
+Дата | Время
+02.12.2026 | 19:02
+Место расчетов
+L559 6261-Пятерочка
+1. | ПЯТЕРОЧКА Зажигалка РА-03/FX-58 |
+|
+|
+Цена * Кол | 59.99 * 1 шт. = 59.99 |
+|
+2. | [М+] GL.VIL.Нектар апельсин.0,95л |
+|
+|
+Цена * Кол | 118.99 * 1 шт. = 118.99 |
+|
+3. | [М+] GL.VIL.Нектар апельсин.0,95л |
+|
+|
+Цена * Кол | 118.99 * 1 шт. = 118.99 |
+|
+Итог
+297.97
+ФД
+113856
+ФН
+7384440901307257
+ФПД
+2392454035`;
+
+  const result = parseBeelineReceipt(
+    makeEmail({
+      externalMessageId: "<line-layout@example.test>",
+      subject: 'Чек на 297.97 ₽ от 02.12.2026, ООО "АГРОТОРГ"',
+      text: rawText,
+      html: null,
+    }),
+    "Europe/Moscow",
+  );
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.receipt.total, 29797);
+  assert.equal(result.receipt.items.length, 3);
+  assert.equal(result.receipt.items[1].name, "[М+] GL.VIL.Нектар апельсин.0,95л");
+  assert.equal(result.receipt.items[2].name, "[М+] GL.VIL.Нектар апельсин.0,95л");
+  assert.equal(
+    result.receipt.items.reduce((sum, item) => sum + item.total, 0),
+    result.receipt.total,
+  );
+});
+
 test("reads the total from the receipt body when the subject has no amount", () => {
   const result = parseBeelineReceipt(
     makeEmail({
@@ -197,4 +249,113 @@ test("normalizes the allowed sender list", () => {
     if (previous === undefined) delete process.env.RECEIPT_SENDERS;
     else process.env.RECEIPT_SENDERS = previous;
   }
+});
+
+test("parses an OFD.ru receipt with a Russian date and item line", () => {
+  const text = `Покупка удалась! Ваш электронный чек от OFD.ru.
+|
+Покупка
+|
+от 3 Декабря 2026, 17:43 на
+500,00 ₽
+|
+1 позиции
+у
+ИП Иванов Иван Иванович
+|
+1. | Пополнение сервиса |
+1 Шт × 500,00 ₽ |
+| 500,00 ₽ |
+|
+Проверка чека
+РНМ | 0000000000000000
+ФН | 7381441001402608
+ФД | 238604
+ФПД | 1541419870
+Время | 3 Декабря 2026, 17:43`;
+
+  const result = parseReceiptEmail(
+    makeEmail({
+      senderEmail: "noreply@ofd.ru",
+      subject: "Кассовый чек 500,00 ₽ от «ИП Иванов Иван Иванович»",
+      text,
+      html: null,
+      externalMessageId: "<ofd-ru@example.test>",
+    }),
+    "Europe/Moscow",
+  );
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.receipt.merchant, "ИП Иванов Иван Иванович");
+  assert.equal(result.receipt.total, 50000);
+  assert.equal(result.receipt.spentAt.toISOString(), "2026-12-03T14:43:00.000Z");
+  assert.deepEqual(result.receipt.items[0], {
+    name: "Пополнение сервиса",
+    quantity: "1",
+    price: 50000,
+    total: 50000,
+  });
+  assert.equal(result.receipt.categoryHint, "Разное");
+});
+
+test("parses a 1-ОФД subscription receipt with cell-per-line layout", () => {
+  const text = `ООО Пример
+ИНН: 0000000000
+https://example.ru
+|
+Кассовый чек.
+Приход
+|
+03.12.2026 17:23
+|
+№ |
+Наименование |
+Цена за ед. |
+Кол. |
+Сумма |
+|
+1. |
+Продление подписки на 1 мес |
+300.00
+|
+1
+шт.
+|
+300.00 |
+|
+Услуга
+|
+ИТОГО: |
+300.00
+|
+РН ККТ: 0007284209004220
+№ ФД: 191552
+№ ФН: 7384440900913109
+ФПД: 2983191485`;
+
+  const result = parseReceiptEmail(
+    makeEmail({
+      senderEmail: "echeck@1-ofd.ru",
+      subject: "Чек 03.12.2026 17:23 ООО ПримерЭлектронный чек",
+      text,
+      html: null,
+      externalMessageId: "<one-ofd@example.test>",
+    }),
+    "Europe/Moscow",
+  );
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.receipt.merchant, "ООО Пример");
+  assert.equal(result.receipt.total, 30000);
+  assert.equal(result.receipt.spentAt.toISOString(), "2026-12-03T14:23:00.000Z");
+  assert.equal(result.receipt.items.length, 1);
+  assert.equal(result.receipt.items[0].name, "Продление подписки на 1 мес");
+  assert.equal(result.receipt.categoryHint, "Подписки");
+  assert.deepEqual(result.receipt.fiscal, {
+    fn: "7384440900913109",
+    fd: "191552",
+    fpd: "2983191485",
+  });
 });

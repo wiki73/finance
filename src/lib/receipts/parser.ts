@@ -404,12 +404,36 @@ function isValidItemName(name: string): boolean {
   );
 }
 
+function findItemNameAbove(strings: string[], index: number): string {
+  let inspected = 0;
+
+  for (let cursor = index - 1; cursor >= 0 && inspected < 12; cursor -= 1) {
+    const raw = strings[cursor];
+    if (!raw || /^[\s|]+$/.test(raw)) continue;
+
+    // Do not walk past the previous item's price/quantity line.
+    if (ITEM_OPERATION_RE.test(raw)) return "";
+
+    inspected += 1;
+    const candidate = cleanItemName(raw);
+    if (isValidItemName(candidate)) return candidate;
+
+    if (
+      inspected > 3 &&
+      /(?:итог|ндс|способ расчета|предмет расчета|кассир|фн|фд|фпд)/iu.test(raw)
+    ) {
+      return "";
+    }
+  }
+
+  return "";
+}
+
 function extractItemsFromStrings(
   strings: string[],
   options: { usePreviousLine: boolean },
 ): ParsedReceiptItem[] {
   const items: ParsedReceiptItem[] = [];
-  const seen = new Set<string>();
 
   for (let index = 0; index < strings.length; index += 1) {
     const line = strings[index];
@@ -422,7 +446,7 @@ function extractItemsFromStrings(
 
     let name = cleanItemName(line.slice(0, match.index));
     if (!isValidItemName(name) && options.usePreviousLine) {
-      name = cleanItemName(strings[index - 1] ?? "");
+      name = findItemNameAbove(strings, index);
     }
     if (!isValidItemName(name)) continue;
 
@@ -430,10 +454,6 @@ function extractItemsFromStrings(
       ? rublesToKopecks(match[3])
       : Math.round(Number(quantity) * price);
     if (!total || total <= 0) continue;
-
-    const key = `${name.toLowerCase()}|${quantity}|${price}|${total}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
 
     items.push({ name, quantity, price, total });
   }
@@ -597,6 +617,347 @@ export function parseBeelineReceipt(
   };
 }
 
+const RUSSIAN_MONTHS: Record<string, number> = {
+  января: 1,
+  февраля: 2,
+  марта: 3,
+  апреля: 4,
+  мая: 5,
+  июня: 6,
+  июля: 7,
+  августа: 8,
+  сентября: 9,
+  октября: 10,
+  ноября: 11,
+  декабря: 12,
+};
+
+function parseRussianDateTime(text: string, timeZone: string): Date | null {
+  const match =
+    /(\d{1,2})\s+([а-яё]+)\s+(\d{4})[^\d]{0,24}(\d{1,2}):(\d{2})/iu.exec(
+      text,
+    );
+  if (!match) return null;
+
+  const month = RUSSIAN_MONTHS[match[2].toLocaleLowerCase("ru-RU")];
+  if (!month) return null;
+
+  const datePart = parseDateOnly(
+    `${match[3]}-${String(month).padStart(2, "0")}-${match[1].padStart(2, "0")}`,
+  );
+  if (!datePart) return null;
+
+  const hours = Number(match[4]);
+  const minutes = Number(match[5]);
+  if (hours > 23 || minutes > 59) return null;
+
+  return zonedDateTimeToUtc(datePart, timeZone, { hour: hours, minute: minutes });
+}
+
+function extractNumberOfLines(text: string): string[] {
+  return text
+    .split("\n")
+    .map(cleanInline)
+    .filter(Boolean);
+}
+
+function extractOfdRuMerchant(email: IncomingReceiptEmail, rawText: string): string | null {
+  const subjectMatch = /от\s*[«"]?([^«»"\n]+?)[»"]?\s*$/iu.exec(email.subject);
+  if (subjectMatch?.[1]) return cleanInline(subjectMatch[1]);
+
+  const lines = extractNumberOfLines(rawText);
+  const yIndex = lines.findIndex((line) => line === "у");
+  if (yIndex >= 0) {
+    for (const line of lines.slice(yIndex + 1, yIndex + 5)) {
+      if (/^(?:ООО|ИП|АО|ПАО|ЗАО)\s+/iu.test(line)) {
+        return cleanInline(line.replace(/\|.*$/, ""));
+      }
+    }
+  }
+
+  const legalLine = lines.find((line) =>
+    /^(?:ООО|ИП|АО|ПАО|ЗАО)\s+/iu.test(line),
+  );
+  return legalLine ? cleanInline(legalLine.replace(/\|.*$/, "")) : null;
+}
+
+function extractOfdRuItems(rawText: string): ParsedReceiptItem[] {
+  const items: ParsedReceiptItem[] = [];
+  const blockRe =
+    /(?:^|\n)\s*\d+\.\s*\|\s*([^\n|]+?)\s*\|([\s\S]*?)(?=\n\s*\d+\.\s*\||\n\s*Проверка чека|\n\s*Скачать|$)/giu;
+
+  for (const match of rawText.matchAll(blockRe)) {
+    const name = cleanItemName(match[1]);
+    if (!isValidItemName(name)) continue;
+
+    const block = match[2];
+    const quantityPrice =
+      /(\d+(?:[.,]\d{1,3})?)\s*(?:шт\.?|Шт\.?)?\s*[×x*]\s*([\d\s]+[.,]\d{2})\s*₽/iu.exec(
+        block,
+      );
+    if (!quantityPrice) continue;
+
+    const quantity = parseQuantity(quantityPrice[1]);
+    const price = rublesToKopecks(quantityPrice[2]);
+    if (!quantity || !price) continue;
+
+    const rubleMatches = Array.from(
+      block.matchAll(/([\d\s]+[.,]\d{2})\s*₽/gu),
+    );
+    const lastAmount = rubleMatches.at(-1)?.[1];
+    const total = lastAmount
+      ? rublesToKopecks(lastAmount)
+      : Math.round(Number(quantity) * price);
+    if (!total) continue;
+
+    items.push({ name, quantity, price, total });
+  }
+
+  return items;
+}
+
+function extractOneOfdMerchant(rawText: string): string | null {
+  const line = extractNumberOfLines(rawText).find((candidate) =>
+    /^(?:ООО|ИП|АО|ПАО|ЗАО)\s+[^|]+/iu.test(candidate),
+  );
+  return line ? cleanInline(line.replace(/\|.*$/, "")) : null;
+}
+
+function extractOneOfdItems(rawText: string): ParsedReceiptItem[] {
+  const lines = extractNumberOfLines(rawText);
+  const items: ParsedReceiptItem[] = [];
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const start = /^\d+\.\s*\|\s*(.*)$/u.exec(lines[index]);
+    if (!start) continue;
+
+    let name = cleanItemName(start[1] ?? "");
+    let cursor = index + 1;
+
+    if (!isValidItemName(name)) {
+      while (cursor < lines.length) {
+        const candidate = lines[cursor];
+        cursor += 1;
+        if (/^\|+$/.test(candidate)) continue;
+        name = cleanItemName(candidate.replace(/\|/g, " "));
+        break;
+      }
+    }
+    if (!isValidItemName(name)) continue;
+
+    const fields: string[] = [];
+    while (cursor < lines.length) {
+      const line = lines[cursor];
+      if (/^\d+\.\s*\|/.test(line)) break;
+      if (/^ИТОГО\b/iu.test(line)) break;
+
+      const cleaned = cleanInline(line.replace(/\|/g, " "));
+      if (cleaned) fields.push(cleaned);
+      cursor += 1;
+    }
+
+    const unitIndex = fields.findIndex((value) => /^шт\.?$/iu.test(value));
+    let quantity: string | null = null;
+    let price: number | null = null;
+    let total: number | null = null;
+
+    if (unitIndex >= 2) {
+      const quantityRaw = /\d+(?:[.,]\d+)?/u.exec(fields[unitIndex - 1])?.[0];
+      const priceRaw = /\d+(?:[.,]\d{1,2})?/u.exec(fields[unitIndex - 2])?.[0];
+      quantity = quantityRaw ? parseQuantity(quantityRaw) : null;
+      price = priceRaw ? rublesToKopecks(priceRaw) : null;
+
+      for (const value of fields.slice(unitIndex + 1)) {
+        const amount = /(\d[\d\s]*[.,]\d{2})/u.exec(value)?.[1];
+        if (!amount) continue;
+        total = rublesToKopecks(amount);
+        break;
+      }
+    }
+
+    if (quantity && price && total) {
+      items.push({ name, quantity, price, total });
+    }
+
+    index = cursor - 1;
+  }
+
+  return items;
+}
+
+export function parseOfdRuReceipt(
+  email: IncomingReceiptEmail,
+  timeZone = APP_TIMEZONE,
+): ReceiptParseResult {
+  const rawText = getEmailRawText(email);
+  const rows = getHtmlRows(email.html);
+  const fiscal = extractFiscal(
+    `${rawText}\n${rows.map((row) => row.join(" ")).join("\n")}`,
+  );
+  const merchant = extractOfdRuMerchant(email, rawText);
+  const spentAt = parseRussianDateTime(rawText, timeZone);
+  const items = extractOfdRuItems(rawText);
+  const subjectTotal = /Кассовый чек\s+([\d\s]+[.,]\d{2})\s*₽/iu.exec(
+    email.subject,
+  )?.[1];
+  const rawTotal =
+    /от[\s\S]{0,120}?на\s*\n?\s*([\d\s]+[.,]\d{2})\s*₽/iu.exec(
+      rawText,
+    )?.[1] ?? /ИТОГО[^\d]{0,20}([\d\s]+[.,]\d{2})/iu.exec(rawText)?.[1];
+  const total = rublesToKopecks(subjectTotal ?? rawTotal ?? "");
+
+  if (!rawText) {
+    return partialResult("FAILED", "В письме нет текста чека", "", {
+      fiscal,
+      merchant: merchant ? { merchant, legalName: merchant, categoryHint: RECEIPT_CATEGORY_NAMES.other } : null,
+      spentAt,
+      total,
+      items,
+    });
+  }
+  if (!merchant) {
+    return partialResult("FAILED", "Не удалось определить продавца в чеке OFD.ru", rawText, {
+      fiscal,
+      merchant: null,
+      spentAt,
+      total,
+      items,
+    });
+  }
+  if (!spentAt) {
+    return partialResult("FAILED", "Не удалось распознать дату покупки в чеке OFD.ru", rawText, {
+      fiscal,
+      merchant: { merchant, legalName: merchant, categoryHint: RECEIPT_CATEGORY_NAMES.other },
+      spentAt,
+      total,
+      items,
+    });
+  }
+  if (!total) {
+    return partialResult("FAILED", "Не удалось распознать итоговую сумму в чеке OFD.ru", rawText, {
+      fiscal,
+      merchant: { merchant, legalName: merchant, categoryHint: RECEIPT_CATEGORY_NAMES.other },
+      spentAt,
+      total,
+      items,
+    });
+  }
+  if (items.length === 0) {
+    return partialResult("FAILED", "Не удалось распознать позиции в чеке OFD.ru", rawText, {
+      fiscal,
+      merchant: { merchant, legalName: merchant, categoryHint: RECEIPT_CATEGORY_NAMES.other },
+      spentAt,
+      total,
+      items,
+    });
+  }
+
+  const categoryHint = /подписк/iu.test(rawText)
+    ? RECEIPT_CATEGORY_NAMES.subscriptions
+    : RECEIPT_CATEGORY_NAMES.other;
+
+  return {
+    ok: true,
+    receipt: {
+      merchant,
+      legalName: merchant,
+      categoryHint,
+      total,
+      currency: "RUB",
+      spentAt,
+      items,
+      fiscal,
+      rawText,
+    },
+  };
+}
+
+export function parseOneOfdReceipt(
+  email: IncomingReceiptEmail,
+  timeZone = APP_TIMEZONE,
+): ReceiptParseResult {
+  const rawText = getEmailRawText(email);
+  const rows = getHtmlRows(email.html);
+  const fiscal = extractFiscal(
+    `${rawText}\n${rows.map((row) => row.join(" ")).join("\n")}`,
+  );
+  const merchant = extractOneOfdMerchant(rawText);
+  const spentAt = extractPurchaseDate(rawText, timeZone);
+  const items = extractOneOfdItems(rawText);
+  const totalRaw =
+    /ИТОГО:\s*\|?\s*([\d\s]+[.,]\d{2})/iu.exec(rawText)?.[1];
+  const total = totalRaw ? rublesToKopecks(totalRaw) : null;
+
+  const merchantMatch = merchant
+    ? { merchant, legalName: merchant, categoryHint: RECEIPT_CATEGORY_NAMES.other }
+    : null;
+
+  if (!rawText) {
+    return partialResult("FAILED", "В письме нет текста чека 1-ОФД", "", {
+      fiscal,
+      merchant: merchantMatch,
+      spentAt,
+      total,
+      items,
+    });
+  }
+  if (!merchant) {
+    return partialResult("FAILED", "Не удалось определить продавца в чеке 1-ОФД", rawText, {
+      fiscal,
+      merchant: null,
+      spentAt,
+      total,
+      items,
+    });
+  }
+  if (!spentAt) {
+    return partialResult("FAILED", "Не удалось распознать дату покупки в чеке 1-ОФД", rawText, {
+      fiscal,
+      merchant: merchantMatch,
+      spentAt,
+      total,
+      items,
+    });
+  }
+  if (!total) {
+    return partialResult("FAILED", "Не удалось распознать итоговую сумму в чеке 1-ОФД", rawText, {
+      fiscal,
+      merchant: merchantMatch,
+      spentAt,
+      total,
+      items,
+    });
+  }
+  if (items.length === 0) {
+    return partialResult("FAILED", "Не удалось распознать позиции в чеке 1-ОФД", rawText, {
+      fiscal,
+      merchant: merchantMatch,
+      spentAt,
+      total,
+      items,
+    });
+  }
+
+  const categoryHint = /подписк|яндекс\s*плюс|yoomoney/iu.test(rawText)
+    ? RECEIPT_CATEGORY_NAMES.subscriptions
+    : RECEIPT_CATEGORY_NAMES.other;
+
+  return {
+    ok: true,
+    receipt: {
+      merchant,
+      legalName: merchant,
+      categoryHint,
+      total,
+      currency: "RUB",
+      spentAt,
+      items,
+      fiscal,
+      rawText,
+    },
+  };
+}
+
 export function parseFallbackReceipt(
   email: IncomingReceiptEmail,
   timeZone = APP_TIMEZONE,
@@ -630,8 +991,18 @@ export function parseReceiptEmail(
   email: IncomingReceiptEmail,
   timeZone = APP_TIMEZONE,
 ): ReceiptParseResult {
-  if (email.senderEmail.toLowerCase() === BEELINE_RECEIPT_SENDER) {
+  const sender = email.senderEmail.toLowerCase();
+
+  if (sender === BEELINE_RECEIPT_SENDER) {
     return parseBeelineReceipt(email, timeZone);
+  }
+
+  if (sender === "noreply@ofd.ru") {
+    return parseOfdRuReceipt(email, timeZone);
+  }
+
+  if (sender === "echeck@1-ofd.ru") {
+    return parseOneOfdReceipt(email, timeZone);
   }
 
   return parseFallbackReceipt(email, timeZone);

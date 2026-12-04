@@ -5,6 +5,7 @@ import {
   DEFAULT_IMAP_MAILBOX,
   DEFAULT_IMAP_PORT,
   DEFAULT_RECEIPT_SENDERS,
+  DEFAULT_ALLOWED_RECEIPT_MERCHANTS,
   RECEIPT_ACCOUNTING_START_DATE,
 } from "@/lib/receipts/constants";
 import {
@@ -47,6 +48,43 @@ export function getAccountingStartDate(): DateOnly {
   }
 
   return parsed;
+}
+
+export function normalizeMerchantName(value: string): string {
+  return value
+    .trim()
+    .toLocaleLowerCase("ru-RU")
+    .replace(/ё/g, "е")
+    .replace(/\s+/g, " ");
+}
+
+export function getAllowedReceiptMerchants(): string[] {
+  const configured = process.env.RECEIPT_ALLOWED_MERCHANTS?.trim();
+  const source = configured
+    ? configured.split(",")
+    : [...DEFAULT_ALLOWED_RECEIPT_MERCHANTS];
+
+  const merchants = Array.from(
+    new Set(
+      source
+        .map((merchant) => merchant.trim())
+        .filter((merchant) => merchant.length > 0),
+    ),
+  );
+
+  return merchants.length > 0
+    ? merchants
+    : [...DEFAULT_ALLOWED_RECEIPT_MERCHANTS];
+}
+
+export function isAllowedReceiptMerchant(
+  merchant: string,
+  allowedMerchants = getAllowedReceiptMerchants(),
+): boolean {
+  const normalized = normalizeMerchantName(merchant);
+  return allowedMerchants.some(
+    (allowed) => normalizeMerchantName(allowed) === normalized,
+  );
 }
 
 export function getReceiptSenders(): string[] {

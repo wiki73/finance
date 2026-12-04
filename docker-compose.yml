@@ -40,7 +40,8 @@ services:
       IMAP_USER: ${IMAP_USER:-}
       IMAP_PASS: ${IMAP_PASS:-}
       IMAP_MAILBOX: ${IMAP_MAILBOX:-INBOX}
-      RECEIPT_SENDERS: ${RECEIPT_SENDERS:-ofdreceipt@beeline.ru,echeck@1-ofd.ru,noreply@ofd.ru}
+      RECEIPT_SENDERS: ${RECEIPT_SENDERS:-ofdreceipt@beeline.ru}
+      RECEIPT_ALLOWED_MERCHANTS: ${RECEIPT_ALLOWED_MERCHANTS:-Пятёрочка}
       RECEIPT_SYNC_SINCE: ${RECEIPT_SYNC_SINCE:-2026-12-01}
       CRON_SECRET: ${CRON_SECRET:-}
     depends_on:

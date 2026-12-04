@@ -8,8 +8,10 @@ import {
   type IncomingReceiptEmail,
 } from "../src/lib/receipts/parser";
 import {
+  getAllowedReceiptMerchants,
   getAccountingStartDate,
   getReceiptSenders,
+  isAllowedReceiptMerchant,
 } from "../src/lib/receipts/config";
 import { toDateOnlyString } from "../src/lib/dates";
 
@@ -239,6 +241,9 @@ test("normalizes the allowed sender list", () => {
   const previous = process.env.RECEIPT_SENDERS;
 
   try {
+    delete process.env.RECEIPT_SENDERS;
+    assert.deepEqual(getReceiptSenders(), ["ofdreceipt@beeline.ru"]);
+
     process.env.RECEIPT_SENDERS =
       " OFDRECEIPT@BEELINE.RU, echeck@1-ofd.ru,invalid-value,ofdreceipt@beeline.ru ";
     assert.deepEqual(getReceiptSenders(), [
@@ -358,4 +363,24 @@ https://example.ru
     fd: "191552",
     fpd: "2983191485",
   });
+});
+
+test("allows only Пятёрочка by default and tolerates ё/е spelling", () => {
+  const previous = process.env.RECEIPT_ALLOWED_MERCHANTS;
+
+  try {
+    delete process.env.RECEIPT_ALLOWED_MERCHANTS;
+    assert.deepEqual(getAllowedReceiptMerchants(), ["Пятёрочка"]);
+    assert.equal(isAllowedReceiptMerchant("Пятёрочка"), true);
+    assert.equal(isAllowedReceiptMerchant("Пятерочка"), true);
+    assert.equal(isAllowedReceiptMerchant("Перекрёсток"), false);
+
+    process.env.RECEIPT_ALLOWED_MERCHANTS = "Пятерочка, Перекрёсток";
+    assert.deepEqual(getAllowedReceiptMerchants(), ["Пятерочка", "Перекрёсток"]);
+    assert.equal(isAllowedReceiptMerchant("ПЕРЕКРЁСТОК"), true);
+    assert.equal(isAllowedReceiptMerchant("Магнит"), false);
+  } finally {
+    if (previous === undefined) delete process.env.RECEIPT_ALLOWED_MERCHANTS;
+    else process.env.RECEIPT_ALLOWED_MERCHANTS = previous;
+  }
 });

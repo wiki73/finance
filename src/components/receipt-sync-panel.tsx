@@ -12,6 +12,7 @@ type ReceiptSyncPanelProps = {
   overview: ReceiptOverview;
   timeZone: string;
   accountingStartDate: string;
+  allowedMerchants: string[];
 };
 
 type Notice =
@@ -22,11 +23,13 @@ export function ReceiptSyncPanel({
   overview,
   timeZone,
   accountingStartDate,
+  allowedMerchants,
 }: ReceiptSyncPanelProps) {
   const router = useRouter();
   const [isSyncing, setIsSyncing] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const problemCount = overview.counts.PENDING + overview.counts.FAILED;
+  const merchantLabel = allowedMerchants.join(", ");
   const accountingStartLabel = new Intl.DateTimeFormat("ru-RU", {
     timeZone,
     day: "numeric",
@@ -94,7 +97,8 @@ export function ReceiptSyncPanel({
             <p className="eyebrow">Автоматизация</p>
             <h2 id="sync-title">Чеки из почты</h2>
             <p className="sync-copy">
-              Gmail по IMAP · учёт с {accountingStartLabel} ·{" "}
+              Gmail по IMAP · только {merchantLabel} · учёт с{" "}
+              {accountingStartLabel} ·{" "}
               {overview.latestImportAt
                 ? `последний импорт ${formatRelativeImportTime(
                     overview.latestImportAt,
@@ -117,7 +121,9 @@ export function ReceiptSyncPanel({
         </div>
 
         <div className="sync-action">
-          <span className="sync-start-note">Письма до {accountingStartLabel} не импортируются</span>
+          <span className="sync-start-note">
+            Только {merchantLabel} · письма до {accountingStartLabel} не импортируются
+          </span>
           <button
             type="button"
             className="primary-button sync-button"

@@ -8,7 +8,10 @@ import { ReceiptSyncPanel } from "@/components/receipt-sync-panel";
 import { SummaryCard } from "@/components/summary-card";
 import { APP_TIMEZONE } from "@/lib/config";
 import { toDateOnlyString } from "@/lib/dates";
-import { getAccountingStartDate } from "@/lib/receipts/config";
+import {
+  getAllowedReceiptMerchants,
+  getAccountingStartDate,
+} from "@/lib/receipts/config";
 import { resolveExpenseFilter, getPresetPeriods } from "@/lib/filters";
 import { listCategories } from "@/lib/services/categories";
 import {
@@ -52,6 +55,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
   const filter = resolveExpenseFilter(query, APP_TIMEZONE);
   const presetPeriods = getPresetPeriods(APP_TIMEZONE);
   const accountingStartDate = toDateOnlyString(getAccountingStartDate());
+  const allowedReceiptMerchants = getAllowedReceiptMerchants();
 
   const [categories, expenses, summary, receiptOverview, problemReceipts, attachableExpenses] =
     await Promise.all([
@@ -132,6 +136,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
           overview={receiptOverview}
           timeZone={APP_TIMEZONE}
           accountingStartDate={accountingStartDate}
+          allowedMerchants={allowedReceiptMerchants}
         />
 
         <div className="workspace">

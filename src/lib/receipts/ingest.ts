@@ -4,7 +4,11 @@ import { APP_TIMEZONE } from "@/lib/config";
 import { startOfZonedDay } from "@/lib/dates";
 import { NotFoundError } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
-import { getAccountingStartDate } from "@/lib/receipts/config";
+import {
+  getAllowedReceiptMerchants,
+  getAccountingStartDate,
+  isAllowedReceiptMerchant,
+} from "@/lib/receipts/config";
 import { RECEIPT_CATEGORY_NAMES } from "@/lib/receipts/constants";
 import {
   parseReceiptEmail,
@@ -160,9 +164,20 @@ export async function ingestReceiptEmail(
     };
   }
 
+  const allowedMerchants = getAllowedReceiptMerchants();
   const parsed = parseReceiptEmail(email, APP_TIMEZONE);
 
   if (!parsed.ok) {
+    if (
+      parsed.merchant &&
+      !isAllowedReceiptMerchant(parsed.merchant, allowedMerchants)
+    ) {
+      return {
+        outcome: "skipped",
+        reason: `Магазин «${parsed.merchant}» не входит в список разрешённых`,
+      };
+    }
+
     if (parsed.spentAt && parsed.spentAt.getTime() < accountingStart.getTime()) {
       return {
         outcome: "skipped",
@@ -183,6 +198,13 @@ export async function ingestReceiptEmail(
   }
 
   const receipt = parsed.receipt;
+
+  if (!isAllowedReceiptMerchant(receipt.merchant, allowedMerchants)) {
+    return {
+      outcome: "skipped",
+      reason: `Магазин «${receipt.merchant}» не входит в список разрешённых`,
+    };
+  }
 
   if (receipt.spentAt.getTime() < accountingStart.getTime()) {
     return {
@@ -328,9 +350,21 @@ export async function reparseReceipt(receiptId: string): Promise<IngestOutcome> 
     receivedAt: existing.receivedAt ?? existing.createdAt,
   };
 
+  const allowedMerchants = getAllowedReceiptMerchants();
   const parsed = parseReceiptEmail(email, APP_TIMEZONE);
 
   if (!parsed.ok) {
+    if (
+      parsed.merchant &&
+      !isAllowedReceiptMerchant(parsed.merchant, allowedMerchants)
+    ) {
+      return {
+        outcome: "skipped",
+        receiptId,
+        reason: `Магазин «${parsed.merchant}» не входит в список разрешённых`,
+      };
+    }
+
     await prisma.receipt.update({
       where: { id: receiptId },
       data: {
@@ -355,6 +389,16 @@ export async function reparseReceipt(receiptId: string): Promise<IngestOutcome> 
       outcome: parsed.status === "PENDING" ? "pending" : "failed",
       receiptId,
       reason: parsed.reason,
+    };
+  }
+
+  if (
+    !isAllowedReceiptMerchant(parsed.receipt.merchant, allowedMerchants)
+  ) {
+    return {
+      outcome: "skipped",
+      receiptId,
+      reason: `Магазин «${parsed.receipt.merchant}» не входит в список разрешённых`,
     };
   }
 

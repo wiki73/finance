@@ -48,7 +48,8 @@ export const createExpenseSchema = z.object({
   merchant: merchantSchema,
   note: noteSchema.optional(),
   spentAt: spentAtSchema,
-  categoryId: categoryIdSchema,
+  /// Omit to let the background classifier pick a category.
+  categoryId: categoryIdSchema.optional(),
 });
 
 export const updateExpenseSchema = z

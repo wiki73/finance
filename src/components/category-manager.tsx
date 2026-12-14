@@ -22,9 +22,10 @@ const COLOR_OPTIONS = [
 
 type CategoryManagerProps = {
   categories: CategoryDTO[];
+  foodGroups: CategoryDTO[];
 };
 
-export function CategoryManager({ categories }: CategoryManagerProps) {
+export function CategoryManager({ categories, foodGroups }: CategoryManagerProps) {
   const router = useRouter();
   const [isOpen, setIsOpen] = useState(false);
   const [name, setName] = useState("");
@@ -106,6 +107,28 @@ export function CategoryManager({ categories }: CategoryManagerProps) {
                   </span>
                 ))}
               </div>
+            </div>
+          ) : null}
+
+          {foodGroups.length > 0 ? (
+            <div className="existing-categories">
+              <p className="section-label">Разделы внутри «Еды»</p>
+              <div className="existing-categories-list">
+                {foodGroups.map((group) => (
+                  <span key={group.id} className="existing-category">
+                    <span
+                      className="category-dot"
+                      style={{ backgroundColor: group.color }}
+                    />
+                    <span aria-hidden="true">{group.icon}</span>
+                    {group.name}
+                  </span>
+                ))}
+              </div>
+              <p className="category-tree-note">
+                По этим разделам ИИ раскладывает позиции чеков. Например, мясо,
+                молоко и хлеб считаются отдельно.
+              </p>
             </div>
           ) : null}
 

@@ -32,7 +32,6 @@ export function ExpenseFilters({
     <>
       <div className="expenses-heading">
         <div>
-          <p className="eyebrow">История</p>
           <h2>Расходы</h2>
           <p className="expenses-subtitle">
             {period.label} · {formatExpenseCount(expenseCount)}
@@ -98,7 +97,7 @@ export function ExpenseFilters({
         </label>
 
         <div className="filter-actions">
-          <button type="submit" className="secondary-button filter-submit">
+          <button type="submit" className="primary-button filter-submit">
             Показать
           </button>
           <Link href="/" className="text-link">

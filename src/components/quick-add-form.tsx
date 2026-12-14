@@ -24,7 +24,8 @@ export function QuickAddForm({
   const router = useRouter();
   const amountRef = useRef<HTMLInputElement>(null);
   const [amount, setAmount] = useState("");
-  const [categoryId, setCategoryId] = useState(categories[0]?.id ?? "");
+  // Empty means "let the background classifier decide".
+  const [categoryId, setCategoryId] = useState("");
   const [merchant, setMerchant] = useState("");
   const [note, setNote] = useState("");
   const [spentAt, setSpentAt] = useState(() =>
@@ -34,10 +35,6 @@ export function QuickAddForm({
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
   const [success, setSuccess] = useState(false);
-
-  useEffect(() => {
-    if (!categoryId && categories[0]) setCategoryId(categories[0].id);
-  }, [categories, categoryId]);
 
   useEffect(() => {
     if (!success) return;
@@ -53,7 +50,6 @@ export function QuickAddForm({
     const nextErrors: Record<string, string[]> = {};
     const kopecks = parseRublesToKopecks(amount);
     if (!kopecks) nextErrors.amount = ["Укажите корректную сумму больше нуля"];
-    if (!categoryId) nextErrors.categoryId = ["Выберите категорию"];
     if (!merchant.trim()) nextErrors.merchant = ["Укажите место траты"];
 
     const isoSpentAt = dateTimeLocalInTimeZoneToISO(spentAt, timeZone);
@@ -78,7 +74,7 @@ export function QuickAddForm({
           merchant: merchant.trim(),
           note: note.trim() || null,
           spentAt: isoSpentAt,
-          categoryId,
+          ...(categoryId ? { categoryId } : {}),
         }),
       });
 
@@ -106,16 +102,13 @@ export function QuickAddForm({
   const amountError = firstFieldError(fieldErrors, "amount");
   const merchantError = firstFieldError(fieldErrors, "merchant");
   const spentAtError = firstFieldError(fieldErrors, "spentAt");
-  const categoryError = firstFieldError(fieldErrors, "categoryId");
 
   return (
     <form id="quick-add" className="panel quick-add" onSubmit={handleSubmit} noValidate>
       <div className="panel-heading">
         <div>
-          <p className="eyebrow">Быстрая запись</p>
           <h2>Новый расход</h2>
         </div>
-        <span className="panel-kicker">30 секунд</span>
       </div>
 
       <div className={`amount-box${amountError ? " has-error" : ""}`}>
@@ -148,36 +141,53 @@ export function QuickAddForm({
 
       <fieldset className="category-picker">
         <legend>Категория</legend>
-        {categories.length === 0 ? (
-          <p className="inline-note">
-            Сначала создайте категорию — она появится здесь.
-          </p>
-        ) : (
-          <div className="category-chips">
-            {categories.map((category) => (
-              <label
-                key={category.id}
-                className={`category-chip${
-                  categoryId === category.id ? " is-selected" : ""
-                }`}
-                style={{ "--chip-color": category.color } as CSSProperties}
-              >
-                <input
-                  type="radio"
-                  name="categoryId"
-                  value={category.id}
-                  checked={categoryId === category.id}
-                  onChange={() => setCategoryId(category.id)}
-                />
-                <span className="chip-icon" aria-hidden="true">
-                  {category.icon}
-                </span>
-                <span>{category.name}</span>
-              </label>
-            ))}
-          </div>
-        )}
-        {categoryError ? <p className="field-error">{categoryError}</p> : null}
+        <div className="category-chips">
+          <label
+            className={`category-chip category-chip-auto${
+              categoryId === "" ? " is-selected" : ""
+            }`}
+            style={{ "--chip-color": "#8A6BBE" } as CSSProperties}
+            title="Категорию подберёт нейросеть в фоне"
+          >
+            <input
+              type="radio"
+              name="categoryId"
+              value=""
+              checked={categoryId === ""}
+              onChange={() => setCategoryId("")}
+            />
+            <span className="chip-icon" aria-hidden="true">
+              ✦
+            </span>
+            <span>Определить автоматически</span>
+          </label>
+          {categories.map((category) => (
+            <label
+              key={category.id}
+              className={`category-chip${
+                categoryId === category.id ? " is-selected" : ""
+              }`}
+              style={{ "--chip-color": category.color } as CSSProperties}
+            >
+              <input
+                type="radio"
+                name="categoryId"
+                value={category.id}
+                checked={categoryId === category.id}
+                onChange={() => setCategoryId(category.id)}
+              />
+              <span className="chip-icon" aria-hidden="true">
+                {category.icon}
+              </span>
+              <span>{category.name}</span>
+            </label>
+          ))}
+        </div>
+        <p className="category-picker-hint">
+          {categoryId
+            ? "Категория сохранена вручную — ИИ не будет её менять."
+            : "Если не выбирать, ИИ подберёт категорию и разделы еды в фоне."}
+        </p>
       </fieldset>
 
       <div className="quick-fields">
@@ -226,14 +236,16 @@ export function QuickAddForm({
       ) : null}
       {success ? (
         <p className="form-message form-message-success" role="status">
-          Расход добавлен. Хорошего дня!
+          {categoryId
+            ? "Расход добавлен. Хорошего дня!"
+            : "Расход добавлен. ИИ подберёт категорию в фоне — страница обновится сама."}
         </p>
       ) : null}
 
       <button
         type="submit"
         className="primary-button quick-submit"
-        disabled={isSubmitting || categories.length === 0}
+        disabled={isSubmitting}
       >
         {isSubmitting ? (
           <SpinnerIcon className="spinner" />

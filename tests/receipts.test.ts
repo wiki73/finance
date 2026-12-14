@@ -66,7 +66,7 @@ test("parses the Beeline OFD receipt template", () => {
 
   assert.equal(result.receipt.merchant, "Пятёрочка");
   assert.equal(result.receipt.legalName, "АГРОТОРГ");
-  assert.equal(result.receipt.categoryHint, "Продукты");
+  assert.equal(result.receipt.categoryHint, "Еда");
   assert.equal(result.receipt.total, 39796);
   assert.equal(result.receipt.spentAt.toISOString(), "2026-12-02T16:02:00.000Z");
   assert.deepEqual(result.receipt.fiscal, {

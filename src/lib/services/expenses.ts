@@ -3,7 +3,11 @@ import { Prisma } from "@prisma/client";
 import { NotFoundError } from "@/lib/errors";
 import type { ResolvedExpenseFilter } from "@/lib/filters";
 import { prisma } from "@/lib/prisma";
-import { ensureCategoryExists } from "@/lib/services/categories";
+import { kickAiWorker } from "@/lib/ai/worker";
+import {
+  ensureCategoryExists,
+  getDefaultCategoryId,
+} from "@/lib/services/categories";
 import type {
   CreateExpenseInput,
   UpdateExpenseInput,
@@ -56,6 +60,7 @@ const receiptDetailSelect = {
       quantity: true,
       price: true,
       total: true,
+      foodGroup: { select: categorySelect },
     },
   },
 } satisfies Prisma.ReceiptSelect;
@@ -137,6 +142,7 @@ function toReceiptDetail(receipt: ReceiptDetailSource): ReceiptDetailDTO {
       quantity: item.quantity.toString(),
       price: item.price,
       total: item.total,
+      foodGroup: item.foodGroup,
     })),
   };
 }
@@ -151,6 +157,10 @@ function toExpenseDTO(expense: ExpenseWithRelations): ExpenseDTO {
     spentAt: expense.spentAt.toISOString(),
     categoryId: expense.categoryId,
     category: expense.category,
+    categorySource: expense.categorySource,
+    aiStatus: expense.aiStatus,
+    aiConfidence: expense.aiConfidence,
+    aiReason: expense.aiReason,
     receipt: expense.receipts[0] ? toReceiptSummary(expense.receipts[0]) : null,
     createdAt: expense.createdAt.toISOString(),
     updatedAt: expense.updatedAt.toISOString(),
@@ -167,6 +177,10 @@ function toExpenseDetailDTO(expense: ExpenseWithReceiptDetail): ExpenseDetailDTO
     spentAt: expense.spentAt.toISOString(),
     categoryId: expense.categoryId,
     category: expense.category,
+    categorySource: expense.categorySource,
+    aiStatus: expense.aiStatus,
+    aiConfidence: expense.aiConfidence,
+    aiReason: expense.aiReason,
     receipt: expense.receipts[0] ? toReceiptDetail(expense.receipts[0]) : null,
     createdAt: expense.createdAt.toISOString(),
     updatedAt: expense.updatedAt.toISOString(),
@@ -220,7 +234,9 @@ export async function listAttachableExpenses(
 }
 
 export async function createExpense(input: CreateExpenseInput): Promise<ExpenseDTO> {
-  await ensureCategoryExists(input.categoryId);
+  const hasExplicitCategory = Boolean(input.categoryId);
+  const categoryId = input.categoryId ?? (await getDefaultCategoryId());
+  if (hasExplicitCategory) await ensureCategoryExists(categoryId);
 
   const expense = await prisma.expense.create({
     data: {
@@ -229,10 +245,17 @@ export async function createExpense(input: CreateExpenseInput): Promise<ExpenseD
       merchant: input.merchant,
       note: input.note?.trim() || null,
       spentAt: input.spentAt,
-      categoryId: input.categoryId,
+      categoryId,
+      categorySource: hasExplicitCategory ? "USER" : "PENDING",
+      aiStatus: hasExplicitCategory ? "DONE" : "PENDING",
+      aiRunAt: new Date(),
     },
     include: expenseInclude,
   });
+
+  // The classification itself runs in the background. The durable aiStatus
+  // field keeps the job alive across restarts.
+  if (!hasExplicitCategory) kickAiWorker();
 
   return toExpenseDTO(expense);
 }
@@ -243,7 +266,13 @@ export async function updateExpense(
 ): Promise<ExpenseDTO> {
   const existing = await prisma.expense.findUnique({
     where: { id },
-    select: { id: true },
+    select: {
+      id: true,
+      merchant: true,
+      note: true,
+      categorySource: true,
+      _count: { select: { receipts: true } },
+    },
   });
 
   if (!existing) throw new NotFoundError("Расход не найден");
@@ -255,8 +284,34 @@ export async function updateExpense(
   if (input.merchant !== undefined) data.merchant = input.merchant;
   if (input.note !== undefined) data.note = input.note?.trim() || null;
   if (input.spentAt !== undefined) data.spentAt = input.spentAt;
+
+  const nextNote = input.note?.trim() || null;
+  const textChanged =
+    (input.merchant !== undefined && input.merchant !== existing.merchant) ||
+    (input.note !== undefined && nextNote !== existing.note);
+  const hasReceipt = existing._count.receipts > 0;
+
   if (input.categoryId !== undefined) {
+    // An explicit category always wins over the AI and is never overwritten.
     data.category = { connect: { id: input.categoryId } };
+    data.categorySource = "USER";
+    data.aiConfidence = null;
+    data.aiReason = null;
+    data.aiAttempts = 0;
+    data.aiLastError = null;
+    data.aiLockedAt = null;
+    data.aiStatus = hasReceipt ? "PENDING" : "DONE";
+    data.aiRunAt = new Date();
+  } else if (existing.categorySource !== "USER" && textChanged) {
+    // The merchant/note changed and the user has not pinned a category, so let
+    // the classifier look at the expense again.
+    data.categorySource = "PENDING";
+    data.aiStatus = "PENDING";
+    data.aiAttempts = 0;
+    data.aiRunAt = new Date();
+    data.aiLastError = null;
+    data.aiReason = null;
+    data.aiConfidence = null;
   }
 
   try {
@@ -265,6 +320,7 @@ export async function updateExpense(
       data,
       include: expenseInclude,
     });
+    if (data.aiStatus === "PENDING") kickAiWorker();
     return toExpenseDTO(expense);
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {

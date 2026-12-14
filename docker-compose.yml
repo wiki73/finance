@@ -44,6 +44,14 @@ services:
       RECEIPT_ALLOWED_MERCHANTS: ${RECEIPT_ALLOWED_MERCHANTS:-Пятёрочка}
       RECEIPT_SYNC_SINCE: ${RECEIPT_SYNC_SINCE:-2026-12-01}
       CRON_SECRET: ${CRON_SECRET:-}
+      POLZA_AI_API_KEY: ${POLZA_AI_API_KEY:-}
+      POLZA_AI_MODEL: ${POLZA_AI_MODEL:-deepseek/deepseek-v4.1-flash}
+      POLZA_AI_BASE_URL: ${POLZA_AI_BASE_URL:-https://polza.ai/api/v1}
+      POLZA_AI_TIMEOUT_MS: ${POLZA_AI_TIMEOUT_MS:-30000}
+      AI_WORKER_ENABLED: ${AI_WORKER_ENABLED:-true}
+      AI_WORKER_INTERVAL_MS: ${AI_WORKER_INTERVAL_MS:-15000}
+      AI_MAX_ATTEMPTS: ${AI_MAX_ATTEMPTS:-5}
+      AI_WORKER_BATCH_SIZE: ${AI_WORKER_BATCH_SIZE:-5}
     depends_on:
       db:
         condition: service_healthy

@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 
+import { kickAiWorker } from "@/lib/ai/worker";
 import { APP_TIMEZONE } from "@/lib/config";
 import { startOfZonedDay } from "@/lib/dates";
 import { NotFoundError } from "@/lib/errors";
@@ -233,6 +234,9 @@ export async function ingestReceiptEmail(
         note: null,
         spentAt: receipt.spentAt,
         categoryId,
+        categorySource: "RECEIPT",
+        aiStatus: "PENDING",
+        aiRunAt: new Date(),
         receipts: {
           create: {
             externalMessageId: email.externalMessageId,
@@ -262,6 +266,8 @@ export async function ingestReceiptEmail(
         receipts: { select: { id: true }, take: 1 },
       },
     });
+
+    kickAiWorker();
 
     return {
       outcome: "imported",
@@ -439,6 +445,9 @@ export async function reparseReceipt(receiptId: string): Promise<IngestOutcome> 
           note: null,
           spentAt: parsed.receipt.spentAt,
           categoryId,
+          categorySource: "RECEIPT",
+          aiStatus: "PENDING",
+          aiRunAt: new Date(),
         },
         select: { id: true },
       });
@@ -463,6 +472,8 @@ export async function reparseReceipt(receiptId: string): Promise<IngestOutcome> 
 
       return { expenseId: expense.id };
     });
+
+    kickAiWorker();
 
     return {
       outcome: "imported",

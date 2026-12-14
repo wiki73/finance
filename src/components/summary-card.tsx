@@ -10,7 +10,6 @@ type SummaryCardProps = {
 
 export function SummaryCard({ summary }: SummaryCardProps) {
   const topCategories = summary.byCategory.slice(0, 4);
-  const remainingCategories = summary.byCategory.length - topCategories.length;
   const average = summary.expenseCount > 0 ? summary.total / summary.expenseCount : 0;
 
   return (
@@ -86,16 +85,6 @@ export function SummaryCard({ summary }: SummaryCardProps) {
             <p>Добавьте расход — здесь появится структура трат по категориям.</p>
           </div>
         )}
-
-        {remainingCategories > 0 ? (
-          <p className="breakdown-more">
-            Ещё {remainingCategories}{" "}
-            {remainingCategories % 10 === 1 && remainingCategories % 100 !== 11
-              ? "категория"
-              : "категории"}{" "}
-            в списке ниже
-          </p>
-        ) : null}
       </div>
     </section>
   );

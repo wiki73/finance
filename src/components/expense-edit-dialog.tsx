@@ -65,7 +65,7 @@ export function ExpenseEditDialog({
           merchant: merchant.trim(),
           note: note.trim() || null,
           spentAt: isoSpentAt,
-          categoryId,
+          ...(categoryId !== expense.categoryId ? { categoryId } : {}),
         }),
       });
 
@@ -120,6 +120,15 @@ export function ExpenseEditDialog({
               ))}
             </select>
             {categoryError ? <small className="field-error">{categoryError}</small> : null}
+            {categoryId === expense.categoryId &&
+            (expense.categorySource === "AI" ||
+              expense.categorySource === "PENDING") ? (
+              <small className="field-hint">
+                {expense.categorySource === "AI"
+                  ? "Категорию подобрал ИИ. Если не менять её здесь, она останется автоматической."
+                  : "ИИ ещё подбирает категорию — можно оставить автоматически."}
+              </small>
+            ) : null}
           </label>
 
           <label className="field field-wide">

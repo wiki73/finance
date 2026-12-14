@@ -45,12 +45,7 @@ export function ProblemReceipts({
     >
       <div className="problem-heading">
         <div>
-          <p className="eyebrow">Разбор почты</p>
           <h2 id="problem-receipts-title">Проблемные чеки</h2>
-          <p className="problem-subtitle">
-            Письма других ОФД и чеки с ошибкой разбора. Откройте чек, проверьте
-            содержимое и привяжите его к подходящему расходу.
-          </p>
         </div>
         <span className="problem-count">{totalCount}</span>
       </div>

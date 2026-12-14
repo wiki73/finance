@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 
 import { SpinnerIcon } from "@/components/icons";
 import { Modal } from "@/components/modal";
@@ -78,6 +78,7 @@ export function ExpenseReceiptDialog({
             <div className="receipt-hero-meta">
               <span>{formatDateTime(detail.spentAt, timeZone)}</span>
               <span>{detail.category.icon} {detail.category.name}</span>
+              {detail.categorySource === "AI" ? <span>✦ ИИ</span> : null}
               <span>Позиций: {receipt.itemCount}</span>
             </div>
           </div>
@@ -120,6 +121,7 @@ export function ExpenseReceiptDialog({
                 <thead>
                   <tr>
                     <th>Товар</th>
+                    <th>Раздел</th>
                     <th>Кол-во</th>
                     <th>Цена</th>
                     <th>Сумма</th>
@@ -129,6 +131,24 @@ export function ExpenseReceiptDialog({
                   {receipt.items.map((item) => (
                     <tr key={item.id}>
                       <td>{item.name}</td>
+                      <td>
+                        {item.foodGroup ? (
+                          <span
+                            className="food-group-badge"
+                            style={
+                              {
+                                "--food-color": item.foodGroup.color,
+                              } as CSSProperties
+                            }
+                            title="Раздел еды"
+                          >
+                            <span aria-hidden="true">{item.foodGroup.icon}</span>
+                            {item.foodGroup.name}
+                          </span>
+                        ) : (
+                          <span className="muted-dash">—</span>
+                        )}
+                      </td>
                       <td>{item.quantity}</td>
                       <td>{formatMoney(item.price)}</td>
                       <td>{formatMoney(item.total)}</td>

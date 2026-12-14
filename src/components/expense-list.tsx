@@ -160,12 +160,23 @@ export function ExpenseList({
                       ) : null}
                     </div>
                     <p>
-                      <span className="expense-category">
+                      <span
+                        className="expense-category"
+                        title={expense.aiReason ?? undefined}
+                      >
                         <span
                           className="category-dot"
                           style={{ backgroundColor: expense.category.color }}
                         />
                         {expense.category.name}
+                        {expense.categorySource === "AI" ? (
+                          <span className="ai-badge">ИИ</span>
+                        ) : null}
+                        {expense.categorySource === "PENDING" ? (
+                          <span className="ai-badge ai-badge-pending">
+                            ИИ подбирает
+                          </span>
+                        ) : null}
                       </span>
                       <span className="meta-separator" aria-hidden="true">
                         ·

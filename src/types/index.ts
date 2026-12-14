@@ -7,12 +7,17 @@ export type CategoryDTO = {
 
 export type ReceiptStatus = "PENDING" | "PARSED" | "FAILED";
 
+export type CategorySource = "USER" | "AI" | "RECEIPT" | "PENDING" | "FALLBACK";
+
+export type AiStatus = "PENDING" | "PROCESSING" | "DONE" | "FAILED";
+
 export type ReceiptItemDTO = {
   id: string;
   name: string;
   quantity: string;
   price: number;
   total: number;
+  foodGroup: CategoryDTO | null;
 };
 
 export type ReceiptSummaryDTO = {
@@ -46,6 +51,10 @@ export type ExpenseDTO = {
   spentAt: string;
   categoryId: string;
   category: CategoryDTO;
+  categorySource: CategorySource;
+  aiStatus: AiStatus;
+  aiConfidence: number | null;
+  aiReason: string | null;
   receipt: ReceiptSummaryDTO | null;
   createdAt: string;
   updatedAt: string;
@@ -96,6 +105,30 @@ export type SummaryCategoryDTO = {
   share: number;
 };
 
+export type FoodGroupSummaryDTO = {
+  group: CategoryDTO;
+  total: number;
+  count: number;
+  share: number;
+};
+
+export type FoodSummaryDTO = {
+  /// Sum of receipt line totals that have a product group.
+  total: number;
+  itemCount: number;
+  byGroup: FoodGroupSummaryDTO[];
+};
+
+export type AiOverviewDTO = {
+  configured: boolean;
+  model: string;
+  counts: Record<AiStatus, number>;
+  classifiedByAi: number;
+  foodGroupCount: number;
+  pendingFoodItems: number;
+  lastError: string | null;
+};
+
 export type PeriodView = {
   from: string | null;
   to: string | null;
@@ -109,6 +142,7 @@ export type SummaryDTO = {
   expenseCount: number;
   currency: string;
   byCategory: SummaryCategoryDTO[];
+  food: FoodSummaryDTO;
   period: PeriodView;
 };
 

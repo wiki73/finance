@@ -1,5 +1,7 @@
+import { AiCategorizationPanel } from "@/components/ai-categorization-panel";
 import { CategoryManager } from "@/components/category-manager";
 import { ExpenseFilters } from "@/components/expense-filters";
+import { FoodBreakdown } from "@/components/food-breakdown";
 import { ExpenseList } from "@/components/expense-list";
 import { WalletIcon } from "@/components/icons";
 import { ProblemReceipts } from "@/components/problem-receipts";
@@ -13,7 +15,11 @@ import {
   getAccountingStartDate,
 } from "@/lib/receipts/config";
 import { resolveExpenseFilter, getPresetPeriods } from "@/lib/filters";
-import { listCategories } from "@/lib/services/categories";
+import { getAiOverview } from "@/lib/services/ai";
+import {
+  listCategories,
+  listFoodGroups,
+} from "@/lib/services/categories";
 import {
   listAttachableExpenses,
   listExpenses,
@@ -57,15 +63,25 @@ export default async function HomePage({ searchParams }: HomePageProps) {
   const accountingStartDate = toDateOnlyString(getAccountingStartDate());
   const allowedReceiptMerchants = getAllowedReceiptMerchants();
 
-  const [categories, expenses, summary, receiptOverview, problemReceipts, attachableExpenses] =
-    await Promise.all([
-      listCategories(),
-      listExpenses(filter),
-      getSummary(filter),
-      getReceiptOverview(),
-      listProblemReceipts(20),
-      listAttachableExpenses(50),
-    ]);
+  const [
+    categories,
+    foodGroups,
+    expenses,
+    summary,
+    receiptOverview,
+    problemReceipts,
+    attachableExpenses,
+    aiOverview,
+  ] = await Promise.all([
+    listCategories(),
+    listFoodGroups(),
+    listExpenses(filter),
+    getSummary(filter),
+    getReceiptOverview(),
+    listProblemReceipts(20),
+    listAttachableExpenses(50),
+    getAiOverview(),
+  ]);
 
   function makeFilterHref(values: {
     from?: string;
@@ -102,35 +118,29 @@ export default async function HomePage({ searchParams }: HomePageProps) {
       <header className="topbar">
         <a href="/" className="brand">
           <span className="brand-mark" aria-hidden="true">
-            <WalletIcon width={22} height={22} />
+            <WalletIcon width={23} height={23} />
           </span>
           <span className="brand-copy">
             <strong>Траты</strong>
-            <small>личный учёт</small>
           </span>
         </a>
 
         <div className="topbar-right">
           <span className="today-label">{formatToday(APP_TIMEZONE)}</span>
-          <CategoryManager categories={categories} />
+          <CategoryManager categories={categories} foodGroups={foodGroups} />
         </div>
       </header>
 
       <main id="main-content">
-        <section className="page-intro">
-          <div>
-            <p className="eyebrow">Личные финансы</p>
-            <h1>
-              Деньги любят <span>ясность.</span>
-            </h1>
-          </div>
-          <p className="intro-copy">
-            Одна короткая запись вместо таблиц. Следите за тратами, замечайте
-            привычки и оставляйте место для главного.
-          </p>
-        </section>
+        <h1 className="sr-only">Траты — личный учёт расходов</h1>
 
         <SummaryCard summary={summary} />
+
+        <FoodBreakdown
+          food={summary.food}
+          periodLabel={summary.period.label}
+          currency={summary.currency}
+        />
 
         <ReceiptSyncPanel
           overview={receiptOverview}
@@ -139,6 +149,8 @@ export default async function HomePage({ searchParams }: HomePageProps) {
           allowedMerchants={allowedReceiptMerchants}
         />
 
+        <AiCategorizationPanel overview={aiOverview} />
+
         <div className="workspace">
           <aside className="workspace-sidebar">
             <QuickAddForm
@@ -146,16 +158,6 @@ export default async function HomePage({ searchParams }: HomePageProps) {
               timeZone={APP_TIMEZONE}
               defaultSpentAt={new Date().toISOString()}
             />
-            <div className="sidebar-note">
-              <span className="note-mark" aria-hidden="true">
-                ✦
-              </span>
-              <p>
-                <strong>Маленькая привычка.</strong> Записывайте трату сразу после
-                покупки — это занимает меньше времени, чем вспоминать её в конце
-                месяца.
-              </p>
-            </div>
           </aside>
 
           <section className="panel expenses-panel" aria-labelledby="expenses-title">
@@ -179,19 +181,20 @@ export default async function HomePage({ searchParams }: HomePageProps) {
           </section>
         </div>
 
-        <ProblemReceipts
-          receipts={problemReceipts}
-          totalCount={
-            receiptOverview.counts.PENDING + receiptOverview.counts.FAILED
-          }
-          attachableExpenses={attachableExpenses}
-          timeZone={APP_TIMEZONE}
-        />
+        {receiptOverview.counts.PENDING + receiptOverview.counts.FAILED > 0 ? (
+          <ProblemReceipts
+            receipts={problemReceipts}
+            totalCount={
+              receiptOverview.counts.PENDING + receiptOverview.counts.FAILED
+            }
+            attachableExpenses={attachableExpenses}
+            timeZone={APP_TIMEZONE}
+          />
+        ) : null}
       </main>
 
       <footer className="site-footer">
         <span>Траты · {new Date().getFullYear()}</span>
-        <span>Данные хранятся в вашей PostgreSQL</span>
       </footer>
     </div>
   );

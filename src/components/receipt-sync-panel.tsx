@@ -94,7 +94,6 @@ export function ReceiptSyncPanel({
             <MailIcon width={24} height={24} />
           </span>
           <div>
-            <p className="eyebrow">Автоматизация</p>
             <h2 id="sync-title">Чеки из почты</h2>
             <p className="sync-copy">
               Gmail по IMAP · только {merchantLabel} · учёт с{" "}
@@ -121,9 +120,6 @@ export function ReceiptSyncPanel({
         </div>
 
         <div className="sync-action">
-          <span className="sync-start-note">
-            Только {merchantLabel} · письма до {accountingStartLabel} не импортируются
-          </span>
           <button
             type="button"
             className="primary-button sync-button"
@@ -135,7 +131,7 @@ export function ReceiptSyncPanel({
             ) : (
               <RefreshIcon width={18} height={18} />
             )}
-            {isSyncing ? "Синхронизируем…" : "Синхронизировать чеки из почты"}
+            {isSyncing ? "Синхронизируем…" : "Синхронизировать чеки"}
           </button>
         </div>
       </section>

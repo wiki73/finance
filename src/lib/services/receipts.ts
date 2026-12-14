@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 
 import { ConflictError, NotFoundError } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
+import { enqueueExpenseClassification } from "@/lib/ai/worker";
 import type {
   ProblemReceiptDTO,
   ReceiptDetailDTO,
@@ -102,6 +103,9 @@ export async function getReceiptDetail(id: string): Promise<ReceiptDetailDTO> {
           quantity: true,
           price: true,
           total: true,
+          foodGroup: {
+            select: { id: true, name: true, color: true, icon: true },
+          },
         },
       },
     },
@@ -131,6 +135,7 @@ export async function getReceiptDetail(id: string): Promise<ReceiptDetailDTO> {
       quantity: item.quantity.toString(),
       price: item.price,
       total: item.total,
+      foodGroup: item.foodGroup,
     })),
   };
 }
@@ -197,6 +202,10 @@ export async function attachReceiptToExpense(
       parsedAt: true,
       _count: { select: { items: true } },
     },
+  });
+
+  void enqueueExpenseClassification(expenseId).catch((error) => {
+    console.error("Failed to enqueue receipt expense classification", error);
   });
 
   return {

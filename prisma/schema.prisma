@@ -11,34 +11,68 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-model Category {
-  id        String    @id @default(cuid())
-  name      String    @unique
-  color     String    @default("#6B7280")
-  icon      String    @default("🏷️")
-  createdAt DateTime  @default(now())
-  expenses  Expense[]
+/// Where the current expense category came from. USER means the category was
+/// chosen explicitly and the AI worker must never overwrite it.
+enum CategorySource {
+  USER
+  AI
+  RECEIPT
+  PENDING
+  FALLBACK
+}
 
+enum AiStatus {
+  PENDING
+  PROCESSING
+  DONE
+  FAILED
+}
+
+model Category {
+  id        String        @id @default(cuid())
+  name      String        @unique
+  color     String        @default("#6B7280")
+  icon      String        @default("🏷️")
+  createdAt DateTime      @default(now())
+  /// Root categories are general expense categories. Children of «Еда» are
+  /// product groups used to break receipt items down into meat, milk, bread, …
+  parentId  String?
+  parent    Category?     @relation("CategoryTree", fields: [parentId], references: [id], onDelete: Cascade)
+  children  Category[]    @relation("CategoryTree")
+  expenses  Expense[]
+  foodItems ReceiptItem[] @relation("ReceiptItemFoodGroup")
+
+  @@index([parentId])
   @@map("categories")
 }
 
 model Expense {
-  id         String    @id @default(cuid())
+  id             String         @id @default(cuid())
   /// Integer amount in minor currency units (e.g. 12550 = 125.50 RUB).
-  amount     Int
-  currency   String    @default("RUB") @db.VarChar(3)
-  merchant   String
-  note       String?
-  spentAt    DateTime
-  categoryId String
-  category   Category  @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  amount         Int
+  currency       String         @default("RUB") @db.VarChar(3)
+  merchant       String
+  note           String?
+  spentAt        DateTime
+  categoryId     String
+  category       Category       @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  /// Category provenance and background classification bookkeeping.
+  categorySource CategorySource @default(USER)
+  aiStatus       AiStatus       @default(DONE)
+  aiAttempts     Int            @default(0)
+  aiRunAt        DateTime       @default(now())
+  aiLockedAt     DateTime?
+  aiLastError    String?
+  aiConfidence   Float?
+  aiReason       String?
   /// Receipts can be attached automatically (email import) or manually.
-  receipts   Receipt[]
-  createdAt  DateTime  @default(now())
-  updatedAt  DateTime  @updatedAt
+  receipts       Receipt[]
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
 
   @@index([spentAt])
   @@index([categoryId, spentAt])
+  @@index([aiStatus, aiRunAt])
   @@map("expenses")
 }
 
@@ -82,19 +116,23 @@ model Receipt {
 }
 
 model ReceiptItem {
-  id        String   @id @default(cuid())
-  receiptId String
-  receipt   Receipt  @relation(fields: [receiptId], references: [id], onDelete: Cascade)
-  name      String
-  quantity  Decimal  @default(1) @db.Decimal(10, 3)
+  id          String    @id @default(cuid())
+  receiptId   String
+  receipt     Receipt   @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+  name        String
+  quantity    Decimal   @default(1) @db.Decimal(10, 3)
   /// Unit price in minor currency units.
-  price     Int
+  price       Int
   /// Line total in minor currency units.
-  total     Int
+  total       Int
   /// Position keeps the order of items exactly as they appeared in the receipt.
-  position  Int      @default(0)
-  createdAt DateTime @default(now())
+  position    Int       @default(0)
+  /// Product group inside «Еда» (meat, milk, bread, …). Filled in the background.
+  foodGroupId String?
+  foodGroup   Category? @relation("ReceiptItemFoodGroup", fields: [foodGroupId], references: [id], onDelete: SetNull)
+  createdAt   DateTime  @default(now())
 
   @@index([receiptId])
+  @@index([foodGroupId])
   @@map("receipt_items")
 }

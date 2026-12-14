@@ -10,7 +10,7 @@ export const DEFAULT_IMAP_HOST = "imap.gmail.com";
 export const DEFAULT_IMAP_PORT = 993;
 export const DEFAULT_IMAP_MAILBOX = "INBOX";
 export const RECEIPT_CATEGORY_NAMES = {
-  groceries: "Продукты",
+  groceries: "Еда",
   cafes: "Кафе и рестораны",
   transport: "Транспорт",
   home: "Дом и быт",

@@ -4,9 +4,11 @@ import { NotFoundError } from "@/lib/errors";
 import type { ResolvedExpenseFilter } from "@/lib/filters";
 import { prisma } from "@/lib/prisma";
 import { kickAiWorker } from "@/lib/ai/worker";
+import { suggestCategoryByRules } from "@/lib/ai/rules";
 import {
   ensureCategoryExists,
   getDefaultCategoryId,
+  listCategories,
 } from "@/lib/services/categories";
 import type {
   CreateExpenseInput,
@@ -30,6 +32,10 @@ const categorySelect = {
 const receiptSummarySelect = {
   id: true,
   status: true,
+  merchant: true,
+  total: true,
+  currency: true,
+  spentAt: true,
   subject: true,
   senderEmail: true,
   receivedAt: true,
@@ -41,6 +47,10 @@ const receiptDetailSelect = {
   id: true,
   expenseId: true,
   status: true,
+  merchant: true,
+  total: true,
+  currency: true,
+  spentAt: true,
   subject: true,
   senderEmail: true,
   receivedAt: true,
@@ -60,6 +70,8 @@ const receiptDetailSelect = {
       quantity: true,
       price: true,
       total: true,
+      foodGroupId: true,
+      foodGroupSource: true,
       foodGroup: { select: categorySelect },
     },
   },
@@ -101,9 +113,22 @@ export function buildExpenseWhere(
   if (filter.from) spentAt.gte = filter.from;
   if (filter.toExclusive) spentAt.lt = filter.toExclusive;
 
+  const query = filter.q?.trim();
+
   return {
+    // Strict isolation: imported receipts never enter finance analytics.
+    origin: "MANUAL",
+    ...(filter.type ? { type: filter.type } : {}),
     ...(filter.categoryId ? { categoryId: filter.categoryId } : {}),
     ...(filter.from || filter.toExclusive ? { spentAt } : {}),
+    ...(query
+      ? {
+          OR: [
+            { merchant: { contains: query, mode: "insensitive" } },
+            { note: { contains: query, mode: "insensitive" } },
+          ],
+        }
+      : {}),
   };
 }
 
@@ -111,6 +136,10 @@ function toReceiptSummary(receipt: ReceiptSummarySource): ReceiptSummaryDTO {
   return {
     id: receipt.id,
     status: receipt.status,
+    merchant: receipt.merchant,
+    total: receipt.total,
+    currency: receipt.currency,
+    spentAt: receipt.spentAt?.toISOString() ?? null,
     subject: receipt.subject,
     senderEmail: receipt.senderEmail,
     receivedAt: receipt.receivedAt?.toISOString() ?? null,
@@ -123,7 +152,12 @@ function toReceiptDetail(receipt: ReceiptDetailSource): ReceiptDetailDTO {
   return {
     id: receipt.id,
     expenseId: receipt.expenseId,
+    transferredToFinance: Boolean(receipt.expenseId),
     status: receipt.status,
+    merchant: receipt.merchant,
+    total: receipt.total,
+    currency: receipt.currency,
+    spentAt: receipt.spentAt?.toISOString() ?? null,
     subject: receipt.subject,
     senderEmail: receipt.senderEmail,
     receivedAt: receipt.receivedAt?.toISOString() ?? null,
@@ -143,6 +177,7 @@ function toReceiptDetail(receipt: ReceiptDetailSource): ReceiptDetailDTO {
       price: item.price,
       total: item.total,
       foodGroup: item.foodGroup,
+      foodGroupSource: item.foodGroupSource,
     })),
   };
 }
@@ -155,6 +190,8 @@ function toExpenseDTO(expense: ExpenseWithRelations): ExpenseDTO {
     merchant: expense.merchant,
     note: expense.note,
     spentAt: expense.spentAt.toISOString(),
+    type: expense.type,
+    origin: expense.origin,
     categoryId: expense.categoryId,
     category: expense.category,
     categorySource: expense.categorySource,
@@ -175,6 +212,8 @@ function toExpenseDetailDTO(expense: ExpenseWithReceiptDetail): ExpenseDetailDTO
     merchant: expense.merchant,
     note: expense.note,
     spentAt: expense.spentAt.toISOString(),
+    type: expense.type,
+    origin: expense.origin,
     categoryId: expense.categoryId,
     category: expense.category,
     categorySource: expense.categorySource,
@@ -207,7 +246,7 @@ export async function getExpenseById(id: string): Promise<ExpenseDetailDTO> {
     include: expenseDetailInclude,
   });
 
-  if (!expense) throw new NotFoundError("Расход не найден");
+  if (!expense) throw new NotFoundError("Операция не найдена");
   return toExpenseDetailDTO(expense);
 }
 
@@ -215,7 +254,7 @@ export async function listAttachableExpenses(
   limit = 50,
 ): Promise<AttachableExpenseDTO[]> {
   const expenses = await prisma.expense.findMany({
-    where: { receipts: { none: {} } },
+    where: { origin: "MANUAL", receipts: { none: {} } },
     orderBy: [{ spentAt: "desc" }, { createdAt: "desc" }],
     take: limit,
     select: {
@@ -224,6 +263,7 @@ export async function listAttachableExpenses(
       amount: true,
       currency: true,
       spentAt: true,
+      type: true,
     },
   });
 
@@ -235,27 +275,62 @@ export async function listAttachableExpenses(
 
 export async function createExpense(input: CreateExpenseInput): Promise<ExpenseDTO> {
   const hasExplicitCategory = Boolean(input.categoryId);
-  const categoryId = input.categoryId ?? (await getDefaultCategoryId());
-  if (hasExplicitCategory) await ensureCategoryExists(categoryId);
+  let categoryId: string;
+  let categorySource: "USER" | "PENDING" | "FALLBACK" = "USER";
+  let aiStatus: "DONE" | "PENDING" = "DONE";
+  let aiReason: string | null = null;
+  let aiConfidence: number | null = null;
+
+  if (hasExplicitCategory) {
+    categoryId = input.categoryId!;
+    await ensureCategoryExists(categoryId);
+  } else if (input.type === "EXPENSE") {
+    const categories = await listCategories();
+    const suggestion = suggestCategoryByRules(
+      input.merchant,
+      input.note,
+      categories,
+    );
+
+    if (suggestion) {
+      // Deterministic rules resolve simple cases without spending an AI call.
+      categoryId = suggestion.category.id;
+      categorySource = "FALLBACK";
+      aiStatus = "DONE";
+      aiReason = suggestion.reason;
+      aiConfidence = suggestion.confidence;
+    } else {
+      categoryId = await getDefaultCategoryId();
+      categorySource = "PENDING";
+      aiStatus = "PENDING";
+    }
+  } else {
+    categoryId = await getDefaultCategoryId();
+    categorySource = "FALLBACK";
+    aiStatus = "DONE";
+    aiReason = "Для дохода выбрана категория по умолчанию";
+  }
 
   const expense = await prisma.expense.create({
     data: {
       amount: input.amount,
       currency: input.currency,
-      merchant: input.merchant,
-      note: input.note?.trim() || null,
+      merchant: input.merchant ?? null,
+      note: input.note ?? null,
       spentAt: input.spentAt,
+      type: input.type,
+      origin: "MANUAL",
       categoryId,
-      categorySource: hasExplicitCategory ? "USER" : "PENDING",
-      aiStatus: hasExplicitCategory ? "DONE" : "PENDING",
+      categorySource,
+      aiStatus,
+      aiReason,
+      aiConfidence,
       aiRunAt: new Date(),
     },
     include: expenseInclude,
   });
 
-  // The classification itself runs in the background. The durable aiStatus
-  // field keeps the job alive across restarts.
-  if (!hasExplicitCategory) kickAiWorker();
+  if (aiStatus === "PENDING") kickAiWorker();
 
   return toExpenseDTO(expense);
 }
@@ -270,29 +345,36 @@ export async function updateExpense(
       id: true,
       merchant: true,
       note: true,
+      type: true,
+      origin: true,
       categorySource: true,
       _count: { select: { receipts: true } },
     },
   });
 
-  if (!existing) throw new NotFoundError("Расход не найден");
+  if (!existing) throw new NotFoundError("Операция не найдена");
+  if (existing.origin !== "MANUAL") {
+    throw new NotFoundError("Операция не найдена");
+  }
   if (input.categoryId) await ensureCategoryExists(input.categoryId);
 
   const data: Prisma.ExpenseUpdateInput = {};
   if (input.amount !== undefined) data.amount = input.amount;
   if (input.currency !== undefined) data.currency = input.currency;
   if (input.merchant !== undefined) data.merchant = input.merchant;
-  if (input.note !== undefined) data.note = input.note?.trim() || null;
+  if (input.note !== undefined) data.note = input.note;
   if (input.spentAt !== undefined) data.spentAt = input.spentAt;
+  if (input.type !== undefined) data.type = input.type;
 
-  const nextNote = input.note?.trim() || null;
+  const nextMerchant =
+    input.merchant !== undefined ? input.merchant : existing.merchant;
+  const nextNote = input.note !== undefined ? input.note : existing.note;
+  const nextType = input.type ?? existing.type;
   const textChanged =
-    (input.merchant !== undefined && input.merchant !== existing.merchant) ||
+    (input.merchant !== undefined && nextMerchant !== existing.merchant) ||
     (input.note !== undefined && nextNote !== existing.note);
-  const hasReceipt = existing._count.receipts > 0;
 
   if (input.categoryId !== undefined) {
-    // An explicit category always wins over the AI and is never overwritten.
     data.category = { connect: { id: input.categoryId } };
     data.categorySource = "USER";
     data.aiConfidence = null;
@@ -300,11 +382,9 @@ export async function updateExpense(
     data.aiAttempts = 0;
     data.aiLastError = null;
     data.aiLockedAt = null;
-    data.aiStatus = hasReceipt ? "PENDING" : "DONE";
+    data.aiStatus = "DONE";
     data.aiRunAt = new Date();
-  } else if (existing.categorySource !== "USER" && textChanged) {
-    // The merchant/note changed and the user has not pinned a category, so let
-    // the classifier look at the expense again.
+  } else if (nextType === "EXPENSE" && textChanged && existing.categorySource !== "USER") {
     data.categorySource = "PENDING";
     data.aiStatus = "PENDING";
     data.aiAttempts = 0;
@@ -312,6 +392,10 @@ export async function updateExpense(
     data.aiLastError = null;
     data.aiReason = null;
     data.aiConfidence = null;
+  } else if (nextType === "INCOME" && existing.categorySource !== "USER") {
+    data.categorySource = "FALLBACK";
+    data.aiStatus = "DONE";
+    data.aiReason = "Для дохода выбрана категория по умолчанию";
   }
 
   try {
@@ -324,7 +408,7 @@ export async function updateExpense(
     return toExpenseDTO(expense);
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
-      throw new NotFoundError("Расход не найден");
+      throw new NotFoundError("Операция не найдена");
     }
     throw error;
   }
@@ -332,22 +416,12 @@ export async function updateExpense(
 
 export async function deleteExpense(id: string): Promise<void> {
   try {
-    await prisma.$transaction([
-      prisma.receipt.updateMany({
-        where: { expenseId: id },
-        data: {
-          expenseId: null,
-          status: "PENDING",
-          parsedAt: null,
-          parseError:
-            "Расход был удалён. Чек сохранён и ждёт ручной привязки к другому расходу",
-        },
-      }),
-      prisma.expense.delete({ where: { id } }),
-    ]);
+    // Receipts are independent: ON DELETE SET NULL keeps the receipt and its
+    // items intact, and its status is not changed back to PENDING.
+    await prisma.expense.delete({ where: { id } });
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
-      throw new NotFoundError("Расход не найден");
+      throw new NotFoundError("Операция не найдена");
     }
     throw error;
   }

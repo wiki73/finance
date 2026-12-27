@@ -184,6 +184,14 @@ export async function classifyExpense(
   input: ClassificationInput,
 ): Promise<ClassificationOutcome> {
   const rules = classifyWithRules(input);
+
+  // Budget rule: deterministic keyword rules win whenever they confidently
+  // identify a category. The model is only asked about genuinely ambiguous
+  // operations.
+  if (rules.categoryId && (rules.confidence ?? 0) >= 0.55) {
+    return { result: rules, aiError: null, aiErrorRetryable: false };
+  }
+
   if (!isAiConfigured()) {
     return { result: rules, aiError: null, aiErrorRetryable: false };
   }

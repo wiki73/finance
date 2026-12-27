@@ -131,6 +131,10 @@ export function matchFoodGroupByName(
   );
 }
 
+export function matchFoodGroupNameForItem(itemName: string): string | null {
+  return matchFoodGroupRule(itemName);
+}
+
 function matchFoodGroupRule(itemName: string): string | null {
   const text = normalizeText(itemName);
   for (const rule of FOOD_GROUP_RULES) {
@@ -160,7 +164,7 @@ function classifyItemsByRules(
   return items;
 }
 
-function pickRuleCategory(
+export function pickRuleCategory(
   text: string,
   categories: ClassificationCategory[],
 ): ClassificationCategory | null {
@@ -170,6 +174,24 @@ function pickRuleCategory(
     if (category) return category;
   }
   return null;
+}
+
+/// Deterministic category suggestion for the quick-add form and for the
+/// rules-first path in the service layer. No external calls are made.
+export function suggestCategoryByRules(
+  merchant: string | null | undefined,
+  note: string | null | undefined,
+  categories: ClassificationCategory[],
+): { category: ClassificationCategory; confidence: number; reason: string } | null {
+  const text = normalizeText(`${merchant ?? ""} ${note ?? ""}`);
+  if (!text) return null;
+  const category = pickRuleCategory(text, categories);
+  if (!category) return null;
+  return {
+    category,
+    confidence: 0.72,
+    reason: `Категория «${category.name}» подобрана по ключевым словам`,
+  };
 }
 
 /// Fast, deterministic fallback used when Polza.ai is not configured, the

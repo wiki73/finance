@@ -3,12 +3,12 @@
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 
-import { PlusIcon, SpinnerIcon } from "@/components/icons";
+import { CheckIcon, PlusIcon, SpinnerIcon } from "@/components/icons";
 import { parseApiError, firstFieldError } from "@/lib/api/client";
 import { dateTimeLocalInTimeZoneToISO } from "@/lib/dates";
 import { toDateTimeLocalValue } from "@/lib/format";
 import { formatAmountInput, parseRublesToKopecks } from "@/lib/money";
-import type { CategoryDTO } from "@/types";
+import type { CategoryDTO, TransactionType } from "@/types";
 
 type QuickAddFormProps = {
   categories: CategoryDTO[];
@@ -23,9 +23,13 @@ export function QuickAddForm({
 }: QuickAddFormProps) {
   const router = useRouter();
   const amountRef = useRef<HTMLInputElement>(null);
+  const suggestionRequestRef = useRef(0);
+  const [type, setType] = useState<TransactionType>("EXPENSE");
   const [amount, setAmount] = useState("");
   // Empty means "let the background classifier decide".
   const [categoryId, setCategoryId] = useState("");
+  const [categoryTouched, setCategoryTouched] = useState(false);
+  const [suggestedCategory, setSuggestedCategory] = useState<CategoryDTO | null>(null);
   const [merchant, setMerchant] = useState("");
   const [note, setNote] = useState("");
   const [spentAt, setSpentAt] = useState(() =>
@@ -42,6 +46,57 @@ export function QuickAddForm({
     return () => window.clearTimeout(timer);
   }, [success]);
 
+  // Cheap local suggestion: keyword rules on the server, no LLM call. It only
+  // pre-selects a category while the user has not chosen one manually.
+  useEffect(() => {
+    if (type !== "EXPENSE" || categoryTouched) return;
+    const merchantText = merchant.trim();
+    const noteText = note.trim();
+    if (!merchantText && !noteText) {
+      setSuggestedCategory(null);
+      setCategoryId("");
+      return;
+    }
+
+    const requestId = ++suggestionRequestRef.current;
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await fetch("/api/categories/suggest", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            merchant: merchantText || null,
+            note: noteText || null,
+          }),
+        });
+        if (!response.ok || requestId !== suggestionRequestRef.current) return;
+        const payload = (await response.json()) as {
+          data: { category: CategoryDTO } | null;
+        };
+        const suggestion = payload.data?.category ?? null;
+        setSuggestedCategory(suggestion);
+        setCategoryId(suggestion?.id ?? "");
+      } catch {
+        // Suggestions are optional; the form still works without them.
+      }
+    }, 350);
+
+    return () => window.clearTimeout(timer);
+  }, [merchant, note, type, categoryTouched]);
+
+  function chooseCategory(nextId: string) {
+    setCategoryTouched(true);
+    setSuggestedCategory(null);
+    setCategoryId(nextId);
+  }
+
+  function selectType(nextType: TransactionType) {
+    setType(nextType);
+    setCategoryTouched(false);
+    setSuggestedCategory(null);
+    setCategoryId("");
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
@@ -50,7 +105,6 @@ export function QuickAddForm({
     const nextErrors: Record<string, string[]> = {};
     const kopecks = parseRublesToKopecks(amount);
     if (!kopecks) nextErrors.amount = ["Укажите корректную сумму больше нуля"];
-    if (!merchant.trim()) nextErrors.merchant = ["Укажите место траты"];
 
     const isoSpentAt = dateTimeLocalInTimeZoneToISO(spentAt, timeZone);
     if (!isoSpentAt) nextErrors.spentAt = ["Укажите корректные дату и время"];
@@ -71,9 +125,10 @@ export function QuickAddForm({
         body: JSON.stringify({
           amount: kopecks,
           currency: "RUB",
-          merchant: merchant.trim(),
+          merchant: merchant.trim() || null,
           note: note.trim() || null,
           spentAt: isoSpentAt,
+          type,
           ...(categoryId ? { categoryId } : {}),
         }),
       });
@@ -89,6 +144,9 @@ export function QuickAddForm({
       setMerchant("");
       setNote("");
       setSpentAt(toDateTimeLocalValue(new Date().toISOString(), timeZone));
+      setCategoryId("");
+      setCategoryTouched(false);
+      setSuggestedCategory(null);
       setSuccess(true);
       router.refresh();
       amountRef.current?.focus();
@@ -100,14 +158,38 @@ export function QuickAddForm({
   }
 
   const amountError = firstFieldError(fieldErrors, "amount");
-  const merchantError = firstFieldError(fieldErrors, "merchant");
   const spentAtError = firstFieldError(fieldErrors, "spentAt");
+  const isIncome = type === "INCOME";
 
   return (
-    <form id="quick-add" className="panel quick-add" onSubmit={handleSubmit} noValidate>
+    <form
+      id="quick-add"
+      className={`panel quick-add${success ? " is-success" : ""}`}
+      onSubmit={handleSubmit}
+      noValidate
+    >
       <div className="panel-heading">
         <div>
-          <h2>Новый расход</h2>
+          <p className="eyebrow">Быстрая запись</p>
+          <h2>{isIncome ? "Новый доход" : "Новый расход"}</h2>
+        </div>
+        <div className="type-switch" role="group" aria-label="Тип операции">
+          <button
+            type="button"
+            className={`type-switch-button${!isIncome ? " is-active" : ""}`}
+            onClick={() => selectType("EXPENSE")}
+            aria-pressed={!isIncome}
+          >
+            Расход
+          </button>
+          <button
+            type="button"
+            className={`type-switch-button${isIncome ? " is-active" : ""}`}
+            onClick={() => selectType("INCOME")}
+            aria-pressed={isIncome}
+          >
+            Доход
+          </button>
         </div>
       </div>
 
@@ -147,19 +229,19 @@ export function QuickAddForm({
               categoryId === "" ? " is-selected" : ""
             }`}
             style={{ "--chip-color": "#8A6BBE" } as CSSProperties}
-            title="Категорию подберёт нейросеть в фоне"
+            title="Категорию подберёт локальная логика или ИИ в фоне"
           >
             <input
               type="radio"
               name="categoryId"
               value=""
               checked={categoryId === ""}
-              onChange={() => setCategoryId("")}
+              onChange={() => chooseCategory("")}
             />
             <span className="chip-icon" aria-hidden="true">
               ✦
             </span>
-            <span>Определить автоматически</span>
+            <span>Автоматически</span>
           </label>
           {categories.map((category) => (
             <label
@@ -174,7 +256,7 @@ export function QuickAddForm({
                 name="categoryId"
                 value={category.id}
                 checked={categoryId === category.id}
-                onChange={() => setCategoryId(category.id)}
+                onChange={() => chooseCategory(category.id)}
               />
               <span className="chip-icon" aria-hidden="true">
                 {category.icon}
@@ -184,24 +266,28 @@ export function QuickAddForm({
           ))}
         </div>
         <p className="category-picker-hint">
-          {categoryId
-            ? "Категория сохранена вручную — ИИ не будет её менять."
-            : "Если не выбирать, ИИ подберёт категорию и разделы еды в фоне."}
+          {categoryTouched && categoryId
+            ? "Категория выбрана вручную — ИИ не будет её менять."
+            : suggestedCategory
+              ? `Предложено по ключевым словам: «${suggestedCategory.name}». Можно изменить.`
+              : isIncome
+                ? "Если не выбирать, доход попадёт в категорию по умолчанию."
+                : "Если не выбирать, категория будет подобрана автоматически."}
         </p>
       </fieldset>
 
       <div className="quick-fields">
         <label className="field">
-          <span>Где</span>
+          <span>
+            {isIncome ? "Источник" : "Где"} <em>необязательно</em>
+          </span>
           <input
             value={merchant}
             onChange={(event) => setMerchant(event.target.value)}
-            placeholder="Пятёрочка, кофейня у дома…"
+            placeholder={isIncome ? "Зарплата, подработка…" : "Пятёрочка, кофейня у дома…"}
             maxLength={120}
             autoComplete="off"
-            aria-invalid={Boolean(merchantError)}
           />
-          {merchantError ? <small className="field-error">{merchantError}</small> : null}
         </label>
 
         <label className="field">
@@ -236,9 +322,8 @@ export function QuickAddForm({
       ) : null}
       {success ? (
         <p className="form-message form-message-success" role="status">
-          {categoryId
-            ? "Расход добавлен. Хорошего дня!"
-            : "Расход добавлен. ИИ подберёт категорию в фоне — страница обновится сама."}
+          <CheckIcon width={17} height={17} />
+          {isIncome ? "Доход добавлен." : "Расход добавлен."} Запись уже в истории.
         </p>
       ) : null}
 
@@ -252,7 +337,11 @@ export function QuickAddForm({
         ) : (
           <PlusIcon width={19} height={19} />
         )}
-        {isSubmitting ? "Сохраняем…" : "Добавить расход"}
+        {isSubmitting
+          ? "Сохраняем…"
+          : isIncome
+            ? "Добавить доход"
+            : "Добавить расход"}
       </button>
     </form>
   );

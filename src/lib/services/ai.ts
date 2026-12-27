@@ -8,9 +8,12 @@ export async function getAiOverview(): Promise<AiOverviewDTO> {
     await Promise.all([
       prisma.expense.groupBy({
         by: ["aiStatus"],
+        where: { origin: "MANUAL" },
         _count: { _all: true },
       }),
-      prisma.expense.count({ where: { categorySource: "AI" } }),
+      prisma.expense.count({
+        where: { origin: "MANUAL", categorySource: "AI" },
+      }),
       prisma.category.findUnique({
         where: { name: FOOD_CATEGORY_NAME },
         select: { _count: { select: { children: true } } },
@@ -18,11 +21,15 @@ export async function getAiOverview(): Promise<AiOverviewDTO> {
       prisma.receiptItem.count({
         where: {
           foodGroupId: null,
-          receipt: { expense: { category: { name: FOOD_CATEGORY_NAME } } },
+          foodGroupSource: { not: "USER" },
         },
       }),
       prisma.expense.findFirst({
-        where: { aiStatus: "FAILED", aiLastError: { not: null } },
+        where: {
+          origin: "MANUAL",
+          aiStatus: "FAILED",
+          aiLastError: { not: null },
+        },
         orderBy: { updatedAt: "desc" },
         select: { aiLastError: true },
       }),

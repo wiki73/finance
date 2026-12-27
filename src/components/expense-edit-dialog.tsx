@@ -9,7 +9,7 @@ import { firstFieldError, parseApiError } from "@/lib/api/client";
 import { dateTimeLocalInTimeZoneToISO } from "@/lib/dates";
 import { toDateTimeLocalValue } from "@/lib/format";
 import { formatAmountInput, kopecksToRublesInput, parseRublesToKopecks } from "@/lib/money";
-import type { CategoryDTO, ExpenseDTO } from "@/types";
+import type { CategoryDTO, ExpenseDTO, TransactionType } from "@/types";
 
 type ExpenseEditDialogProps = {
   expense: ExpenseDTO;
@@ -25,9 +25,10 @@ export function ExpenseEditDialog({
   onClose,
 }: ExpenseEditDialogProps) {
   const router = useRouter();
+  const [type, setType] = useState<TransactionType>(expense.type);
   const [amount, setAmount] = useState(kopecksToRublesInput(expense.amount));
   const [categoryId, setCategoryId] = useState(expense.categoryId);
-  const [merchant, setMerchant] = useState(expense.merchant);
+  const [merchant, setMerchant] = useState(expense.merchant ?? "");
   const [note, setNote] = useState(expense.note ?? "");
   const [spentAt, setSpentAt] = useState(() =>
     toDateTimeLocalValue(expense.spentAt, timeZone),
@@ -44,7 +45,6 @@ export function ExpenseEditDialog({
     const kopecks = parseRublesToKopecks(amount);
     if (!kopecks) nextErrors.amount = ["Укажите корректную сумму больше нуля"];
     if (!categoryId) nextErrors.categoryId = ["Выберите категорию"];
-    if (!merchant.trim()) nextErrors.merchant = ["Укажите место траты"];
 
     const isoSpentAt = dateTimeLocalInTimeZoneToISO(spentAt, timeZone);
     if (!isoSpentAt) nextErrors.spentAt = ["Укажите корректные дату и время"];
@@ -62,9 +62,10 @@ export function ExpenseEditDialog({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           amount: kopecks,
-          merchant: merchant.trim(),
+          merchant: merchant.trim() || null,
           note: note.trim() || null,
           spentAt: isoSpentAt,
+          type,
           ...(categoryId !== expense.categoryId ? { categoryId } : {}),
         }),
       });
@@ -86,13 +87,32 @@ export function ExpenseEditDialog({
   }
 
   const amountError = firstFieldError(fieldErrors, "amount");
-  const merchantError = firstFieldError(fieldErrors, "merchant");
   const spentAtError = firstFieldError(fieldErrors, "spentAt");
   const categoryError = firstFieldError(fieldErrors, "categoryId");
+  const isIncome = type === "INCOME";
 
   return (
-    <Modal title="Редактировать расход" eyebrow="Запись" onClose={onClose}>
+    <Modal title="Редактировать операцию" eyebrow="Запись" onClose={onClose}>
       <form className="modal-form" onSubmit={handleSubmit} noValidate>
+        <div className="type-switch type-switch-modal" role="group" aria-label="Тип операции">
+          <button
+            type="button"
+            className={`type-switch-button${!isIncome ? " is-active" : ""}`}
+            onClick={() => setType("EXPENSE")}
+            aria-pressed={!isIncome}
+          >
+            Расход
+          </button>
+          <button
+            type="button"
+            className={`type-switch-button${isIncome ? " is-active" : ""}`}
+            onClick={() => setType("INCOME")}
+            aria-pressed={isIncome}
+          >
+            Доход
+          </button>
+        </div>
+
         <div className="modal-form-grid">
           <label className="field">
             <span>Сумма, ₽</span>
@@ -122,25 +142,28 @@ export function ExpenseEditDialog({
             {categoryError ? <small className="field-error">{categoryError}</small> : null}
             {categoryId === expense.categoryId &&
             (expense.categorySource === "AI" ||
-              expense.categorySource === "PENDING") ? (
+              expense.categorySource === "PENDING" ||
+              expense.categorySource === "FALLBACK") ? (
               <small className="field-hint">
                 {expense.categorySource === "AI"
                   ? "Категорию подобрал ИИ. Если не менять её здесь, она останется автоматической."
-                  : "ИИ ещё подбирает категорию — можно оставить автоматически."}
+                  : expense.categorySource === "PENDING"
+                    ? "ИИ ещё подбирает категорию — можно оставить автоматически."
+                    : "Категория подобрана правилами. Ручное изменение закрепит выбор."}
               </small>
             ) : null}
           </label>
 
           <label className="field field-wide">
-            <span>Где</span>
+            <span>
+              {isIncome ? "Источник" : "Где"} <em>необязательно</em>
+            </span>
             <input
               value={merchant}
               onChange={(event) => setMerchant(event.target.value)}
               maxLength={120}
               autoComplete="off"
-              aria-invalid={Boolean(merchantError)}
             />
-            {merchantError ? <small className="field-error">{merchantError}</small> : null}
           </label>
 
           <label className="field field-wide">

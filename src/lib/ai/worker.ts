@@ -1,7 +1,10 @@
+import { createHash } from "node:crypto";
+
 import { prisma } from "@/lib/prisma";
 import { classifyExpense } from "@/lib/ai/classifier";
 import { getAiConfig, isAiConfigured } from "@/lib/ai/config";
 import { FOOD_CATEGORY_NAME } from "@/lib/categories/constants";
+import { suggestCategoryByRules } from "@/lib/ai/rules";
 import type { ClassificationInput } from "@/lib/ai/types";
 
 const STALE_LOCK_MS = 10 * 60_000;
@@ -26,6 +29,7 @@ async function recoverStaleJobs(): Promise<void> {
   const cutoff = new Date(Date.now() - STALE_LOCK_MS);
   const result = await prisma.expense.updateMany({
     where: {
+      origin: "MANUAL",
       aiStatus: "PROCESSING",
       OR: [{ aiLockedAt: { lt: cutoff } }, { aiLockedAt: null }],
     },
@@ -105,6 +109,24 @@ async function markJobFailed(
   });
 }
 
+function buildExpenseCacheKey(
+  merchant: string | null,
+  note: string | null,
+  categories: Array<{ id: string; name: string }>,
+): string {
+  const text = `${merchant ?? ""} ${note ?? ""}`
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLocaleLowerCase("ru-RU");
+  const fingerprint = categories
+    .map((category) => `${category.id}:${category.name}`)
+    .sort()
+    .join("|");
+  return createHash("sha256")
+    .update(`expense_category|${getAiConfig().model}|${fingerprint}|${text}`)
+    .digest("hex");
+}
+
 async function classifyOne(expenseId: string): Promise<void> {
   const expense = await prisma.expense.findUnique({
     where: { id: expenseId },
@@ -115,51 +137,27 @@ async function classifyOne(expenseId: string): Promise<void> {
       merchant: true,
       note: true,
       spentAt: true,
+      type: true,
+      origin: true,
       categoryId: true,
       categorySource: true,
       aiAttempts: true,
       category: { select: { name: true } },
-      receipts: {
-        orderBy: { createdAt: "desc" },
-        take: 1,
-        select: {
-          id: true,
-          items: {
-            orderBy: { position: "asc" },
-            select: { id: true, receiptId: true, name: true, total: true },
-          },
-        },
-      },
     },
   });
 
   if (!expense) return;
 
-  const receipt = expense.receipts[0] ?? null;
-  const items = receipt?.items ?? [];
+  // Receipts are a separate domain; the finance classifier never reads or
+  // mutates receipt items.
+  const items: ClassificationInput["items"] = [];
   const { categories, foodGroups } = await loadCategories();
+  const mayChangeCategory =
+    expense.categorySource !== "USER" &&
+    expense.type === "EXPENSE" &&
+    expense.origin === "MANUAL";
 
-  const mayChangeCategory = expense.categorySource !== "USER";
-  const input: ClassificationInput = {
-    merchant: expense.merchant,
-    note: expense.note,
-    amount: expense.amount,
-    currency: expense.currency,
-    spentAt: expense.spentAt,
-    categories,
-    foodGroups,
-    items: items.map((item, index) => ({
-      index,
-      name: item.name,
-      total: item.total,
-    })),
-    mayChangeCategory,
-    currentCategoryName: expense.category.name,
-  };
-
-  if (!mayChangeCategory && items.length === 0) {
-    // The user pinned a category and there are no receipt lines to sort into
-    // food groups — no reason to spend a model call.
+  if (!mayChangeCategory) {
     await prisma.expense.update({
       where: { id: expense.id },
       data: {
@@ -171,26 +169,93 @@ async function classifyOne(expenseId: string): Promise<void> {
         aiConfidence: null,
       },
     });
-    log("classification skipped: manual category without receipt items", {
-      expenseId,
+    return;
+  }
+
+  const ruleSuggestion = suggestCategoryByRules(
+    expense.merchant,
+    expense.note,
+    categories,
+  );
+  if (ruleSuggestion) {
+    await prisma.expense.update({
+      where: { id: expense.id },
+      data: {
+        categoryId: ruleSuggestion.category.id,
+        categorySource: "FALLBACK",
+        aiStatus: "DONE",
+        aiLockedAt: null,
+        aiRunAt: new Date(),
+        aiLastError: null,
+        aiReason: ruleSuggestion.reason,
+        aiConfidence: ruleSuggestion.confidence,
+      },
     });
     return;
   }
 
+  const cacheKey = buildExpenseCacheKey(expense.merchant, expense.note, categories);
+  const cached = await prisma.aiClassificationCache.findUnique({
+    where: { cacheKey },
+    select: { categoryId: true, confidence: true },
+  });
+  if (cached?.categoryId) {
+    const cachedCategory = categories.find((category) => category.id === cached.categoryId);
+    if (cachedCategory) {
+      await prisma.expense.update({
+        where: { id: expense.id },
+        data: {
+          categoryId: cachedCategory.id,
+          categorySource: "AI",
+          aiStatus: "DONE",
+          aiLockedAt: null,
+          aiRunAt: new Date(),
+          aiLastError: null,
+          aiReason: "Использовано сохранённое предложение ИИ",
+          aiConfidence: cached.confidence,
+        },
+      });
+      log("classification reused from cache", { expenseId });
+      return;
+    }
+  }
+
+  const input: ClassificationInput = {
+    merchant: expense.merchant ?? "",
+    note: expense.note,
+    amount: expense.amount,
+    currency: expense.currency,
+    spentAt: expense.spentAt,
+    categories,
+    foodGroups,
+    items,
+    mayChangeCategory,
+    currentCategoryName: expense.category.name,
+  };
+
   const outcome = await classifyExpense(input);
   const result = outcome.result;
-  const finalCategoryId = result.categoryId ?? expense.categoryId;
-  const finalCategoryName = result.categoryName ?? expense.category.name;
-  const isFood = finalCategoryName === FOOD_CATEGORY_NAME;
+  const lowConfidence =
+    result.source === "ai" &&
+    result.confidence !== null &&
+    result.confidence < 0.65;
+  const applyCategory = Boolean(result.categoryId) && !lowConfidence;
+  const finalCategoryId = applyCategory ? result.categoryId! : expense.categoryId;
+  const finalCategoryName = applyCategory
+    ? result.categoryName ?? expense.category.name
+    : expense.category.name;
 
   const configured = isAiConfigured();
   const baseReason =
     result.source === "ai"
       ? result.reason
       : `${configured ? "Резервные правила" : "ИИ не настроен, резервные правила"}: ${result.reason}`;
+  const reason = lowConfidence
+    ? "ИИ не уверен в категории — выберите её вручную"
+    : baseReason;
 
   await prisma.$transaction(async (tx) => {
-    if (mayChangeCategory && result.categoryId) {
+    if (applyCategory) {
       await tx.expense.updateMany({
         where: { id: expense.id, categorySource: { not: "USER" } },
         data: {
@@ -198,26 +263,27 @@ async function classifyOne(expenseId: string): Promise<void> {
           categorySource: result.source === "ai" ? "AI" : "FALLBACK",
         },
       });
+    } else if (expense.categorySource !== "USER") {
+      await tx.expense.updateMany({
+        where: { id: expense.id, categorySource: { not: "USER" } },
+        data: { categorySource: "FALLBACK" },
+      });
     }
 
-    if (items.length > 0) {
-      if (isFood) {
-        for (const classified of result.items) {
-          const item = items[classified.index];
-          if (!item) continue;
-          await tx.receiptItem.updateMany({
-            where: { id: item.id },
-            data: { foodGroupId: classified.foodGroupId },
-          });
-        }
-      } else {
-        // A non-food expense must not keep stale product groups: the food
-        // analytics aggregates only what belongs to «Еда».
-        await tx.receiptItem.updateMany({
-          where: { receiptId: items[0].receiptId },
-          data: { foodGroupId: null },
-        });
-      }
+    if (result.source === "ai" && applyCategory && result.categoryId) {
+      await tx.aiClassificationCache.upsert({
+        where: { cacheKey },
+        update: {
+          categoryId: result.categoryId,
+          confidence: result.confidence,
+        },
+        create: {
+          kind: "expense_category",
+          cacheKey,
+          categoryId: result.categoryId,
+          confidence: result.confidence,
+        },
+      });
     }
 
     const shouldRetry =
@@ -251,7 +317,7 @@ async function classifyOne(expenseId: string): Promise<void> {
           aiLastError: outcome.aiError,
           aiReason: outcome.aiError
             ? `${baseReason}. Ошибка ИИ: ${outcome.aiError}`
-            : baseReason,
+            : reason,
           aiConfidence: result.confidence,
         },
       });
@@ -264,13 +330,14 @@ async function classifyOne(expenseId: string): Promise<void> {
       source: result.source,
       model: result.model,
       costRub: result.costRub,
+      finalCategory: finalCategoryName,
     });
   } else {
     log("classification done", {
       expenseId,
       source: result.source,
       category: finalCategoryName,
-      items: result.items.length,
+      lowConfidence,
     });
   }
 }
@@ -288,7 +355,11 @@ export async function processDueClassifications(limit?: number): Promise<number>
 
     for (let index = 0; index < batchSize; index += 1) {
       const due = await prisma.expense.findFirst({
-        where: { aiStatus: "PENDING", aiRunAt: { lte: new Date() } },
+        where: {
+          origin: "MANUAL",
+          aiStatus: "PENDING",
+          aiRunAt: { lte: new Date() },
+        },
         orderBy: { aiRunAt: "asc" },
         select: { id: true, categorySource: true, aiAttempts: true },
       });
@@ -329,7 +400,7 @@ export async function enqueueExpenseClassification(
   expenseId: string,
 ): Promise<boolean> {
   const result = await prisma.expense.updateMany({
-    where: { id: expenseId, aiStatus: { not: "PROCESSING" } },
+    where: { id: expenseId, origin: "MANUAL", aiStatus: { not: "PROCESSING" } },
     data: {
       aiStatus: "PENDING",
       aiRunAt: new Date(),
@@ -347,7 +418,7 @@ export async function enqueueExpenseClassification(
 /// explicitly chosen by the user, so this is also safe as a global recalculation.
 export async function enqueueAllExpensesForClassification(): Promise<number> {
   const result = await prisma.expense.updateMany({
-    where: { aiStatus: { not: "PROCESSING" } },
+    where: { origin: "MANUAL", type: "EXPENSE", aiStatus: { not: "PROCESSING" } },
     data: {
       aiStatus: "PENDING",
       aiRunAt: new Date(),

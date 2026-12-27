@@ -1,9 +1,12 @@
 import Link from "next/link";
 
-import { formatExpenseCount } from "@/lib/plural";
-import type { CategoryDTO, PeriodView } from "@/types";
+import { SearchIcon } from "@/components/icons";
+import { formatOperationCount } from "@/lib/plural";
+import type { CategoryDTO, PeriodView, TransactionType } from "@/types";
 
 type PresetLinks = {
+  today: string;
+  week: string;
   current: string;
   previous: string;
   all: string;
@@ -13,17 +16,29 @@ type ExpenseFiltersProps = {
   categories: CategoryDTO[];
   period: PeriodView;
   categoryId?: string;
+  type?: TransactionType;
+  q?: string;
   presetLinks: PresetLinks;
-  expenseCount: number;
+  operationCount: number;
   invalidFilter: boolean;
 };
+
+const TABS: Array<{ key: keyof PresetLinks; label: string; preset: PeriodView["preset"] }> = [
+  { key: "today", label: "Сегодня", preset: "today" },
+  { key: "week", label: "Неделя", preset: "week" },
+  { key: "current", label: "Месяц", preset: "current-month" },
+  { key: "previous", label: "Прошлый", preset: "previous-month" },
+  { key: "all", label: "Всё время", preset: "all" },
+];
 
 export function ExpenseFilters({
   categories,
   period,
   categoryId,
+  type,
+  q,
   presetLinks,
-  expenseCount,
+  operationCount,
   invalidFilter,
 }: ExpenseFiltersProps) {
   const activeCategory = categories.find((category) => category.id === categoryId);
@@ -32,35 +47,30 @@ export function ExpenseFilters({
     <>
       <div className="expenses-heading">
         <div>
-          <h2>Расходы</h2>
+          <p className="eyebrow">История операций</p>
+          <h2>Операции</h2>
           <p className="expenses-subtitle">
-            {period.label} · {formatExpenseCount(expenseCount)}
+            {period.label} · {formatOperationCount(operationCount)}
             {activeCategory ? ` · ${activeCategory.name}` : ""}
+            {type === "INCOME"
+              ? " · только доходы"
+              : type === "EXPENSE"
+                ? " · только расходы"
+                : ""}
           </p>
         </div>
 
         <div className="period-tabs" aria-label="Период">
-          <Link
-            href={presetLinks.current}
-            className={`period-tab${period.preset === "current-month" ? " is-active" : ""}`}
-            aria-current={period.preset === "current-month" ? "page" : undefined}
-          >
-            Этот месяц
-          </Link>
-          <Link
-            href={presetLinks.previous}
-            className={`period-tab${period.preset === "previous-month" ? " is-active" : ""}`}
-            aria-current={period.preset === "previous-month" ? "page" : undefined}
-          >
-            Прошлый
-          </Link>
-          <Link
-            href={presetLinks.all}
-            className={`period-tab${period.preset === "all" ? " is-active" : ""}`}
-            aria-current={period.preset === "all" ? "page" : undefined}
-          >
-            Всё время
-          </Link>
+          {TABS.map((tab) => (
+            <Link
+              key={tab.key}
+              href={presetLinks[tab.key]}
+              className={`period-tab${period.preset === tab.preset ? " is-active" : ""}`}
+              aria-current={period.preset === tab.preset ? "page" : undefined}
+            >
+              {tab.label}
+            </Link>
+          ))}
           {period.preset === "custom" ? (
             <span className="period-tab is-active period-tab-custom">Свой период</span>
           ) : null}
@@ -73,7 +83,30 @@ export function ExpenseFilters({
         </p>
       ) : null}
 
-      <form className="filters" method="get" action="/">
+      <form className="filters filters-extended" method="get" action="/">
+        <label className="filter-field filter-search">
+          <span>Поиск</span>
+          <span className="input-with-icon">
+            <SearchIcon width={16} height={16} />
+            <input
+              type="search"
+              name="q"
+              defaultValue={q ?? ""}
+              placeholder="Название или комментарий"
+              maxLength={120}
+            />
+          </span>
+        </label>
+
+        <label className="filter-field">
+          <span>Тип</span>
+          <select name="type" defaultValue={type ?? ""}>
+            <option value="">Все типы</option>
+            <option value="EXPENSE">Расходы</option>
+            <option value="INCOME">Доходы</option>
+          </select>
+        </label>
+
         <label className="filter-field filter-category">
           <span>Категория</span>
           <select name="categoryId" defaultValue={categoryId ?? ""}>

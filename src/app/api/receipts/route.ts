@@ -1,20 +1,27 @@
 import { NextResponse } from "next/server";
-import { z } from "zod";
 
 import { errorResponse } from "@/lib/api/handler";
-import { listProblemReceipts } from "@/lib/services/receipts";
+import { APP_TIMEZONE } from "@/lib/config";
+import { resolveDateRangeFilter } from "@/lib/filters";
+import { listReceipts } from "@/lib/services/receipts";
+import { queryRecordFromSearchParams } from "@/lib/validations/expense";
+import { receiptQuerySchema } from "@/lib/validations/receipt";
 
 export const dynamic = "force-dynamic";
-
-const querySchema = z.object({
-  limit: z.coerce.number().int().min(1).max(50).optional(),
-});
 
 export async function GET(request: Request) {
   try {
     const params = new URL(request.url).searchParams;
-    const query = querySchema.parse(Object.fromEntries(params));
-    const data = await listProblemReceipts(query.limit ?? 20);
+    const query = receiptQuerySchema.parse(queryRecordFromSearchParams(params));
+    const resolved = resolveDateRangeFilter(query, APP_TIMEZONE);
+    const data = await listReceipts(
+      {
+        ...resolved,
+        status: query.status ?? "ALL",
+        categoryId: query.categoryId,
+      },
+      query.limit ?? 200,
+    );
     return NextResponse.json({ data });
   } catch (error) {
     return errorResponse(error);

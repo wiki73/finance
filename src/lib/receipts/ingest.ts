@@ -1,6 +1,5 @@
 import { Prisma } from "@prisma/client";
 
-import { kickAiWorker } from "@/lib/ai/worker";
 import { APP_TIMEZONE } from "@/lib/config";
 import { startOfZonedDay } from "@/lib/dates";
 import { NotFoundError } from "@/lib/errors";
@@ -10,18 +9,20 @@ import {
   getAccountingStartDate,
   isAllowedReceiptMerchant,
 } from "@/lib/receipts/config";
-import { RECEIPT_CATEGORY_NAMES } from "@/lib/receipts/constants";
 import {
   parseReceiptEmail,
   type IncomingReceiptEmail,
+  type ParsedReceiptItem,
   type ReceiptFiscalData,
-  type ReceiptParseFailure,
 } from "@/lib/receipts/parser";
+import { matchFoodGroupForItem } from "@/lib/ai/rules";
+import { listFoodGroups } from "@/lib/services/categories";
+import { queueReceiptItemClassification } from "@/lib/services/receipts";
+import type { CategoryDTO } from "@/types";
 
 export type IngestOutcome = {
   outcome: "imported" | "skipped" | "pending" | "failed";
   receiptId?: string;
-  expenseId?: string;
   reason?: string;
 };
 
@@ -54,47 +55,46 @@ async function findExistingByFiscal(
   });
 }
 
-async function resolveReceiptCategory(categoryHint: string | null): Promise<string> {
-  const preferredName = categoryHint || RECEIPT_CATEGORY_NAMES.other;
-
-  let category = await prisma.category.findUnique({
-    where: { name: preferredName },
-    select: { id: true },
+function parsedItemsCreateData(
+  items: ParsedReceiptItem[],
+  foodGroups: CategoryDTO[],
+) {
+  return items.map((item, index) => {
+    const group = matchFoodGroupForItem(item.name, foodGroups);
+    return {
+      name: item.name,
+      quantity: item.quantity,
+      price: item.price,
+      total: item.total,
+      position: index,
+      foodGroupId: group?.id ?? null,
+      foodGroupSource: group ? ("RULES" as const) : ("NONE" as const),
+    };
   });
+}
 
-  if (!category) {
-    category = await prisma.category.findUnique({
-      where: { name: RECEIPT_CATEGORY_NAMES.other },
-      select: { id: true },
-    });
+async function loadFoodGroups(): Promise<CategoryDTO[]> {
+  try {
+    return await listFoodGroups();
+  } catch (error) {
+    console.error("Failed to load product groups for receipt import", error);
+    return [];
   }
-
-  if (!category) {
-    category = await prisma.category.findFirst({
-      orderBy: { createdAt: "asc" },
-      select: { id: true },
-    });
-  }
-
-  if (!category) {
-    category = await prisma.category.upsert({
-      where: { name: RECEIPT_CATEGORY_NAMES.other },
-      update: {},
-      create: {
-        name: RECEIPT_CATEGORY_NAMES.other,
-        color: "#7A837C",
-        icon: "✨",
-      },
-      select: { id: true },
-    });
-  }
-
-  return category.id;
 }
 
 async function createReviewReceipt(
   email: IncomingReceiptEmail,
-  result: ReceiptParseFailure,
+  result: {
+    status: "PENDING" | "FAILED";
+    reason: string;
+    rawText: string;
+    fiscal: ReceiptFiscalData;
+    items: ParsedReceiptItem[];
+    merchant: string | null;
+    total: number | null;
+    spentAt: Date | null;
+  },
+  foodGroups: CategoryDTO[],
 ): Promise<IngestOutcome> {
   try {
     const receipt = await prisma.receipt.create({
@@ -102,6 +102,10 @@ async function createReviewReceipt(
         externalMessageId: email.externalMessageId,
         senderEmail: email.senderEmail.toLowerCase(),
         subject: email.subject || null,
+        merchant: result.merchant,
+        total: result.total,
+        currency: "RUB",
+        spentAt: result.spentAt,
         receivedAt: email.receivedAt,
         rawText: result.rawText || null,
         status: result.status,
@@ -111,19 +115,15 @@ async function createReviewReceipt(
         parseError: result.reason,
         items:
           result.items.length > 0
-            ? {
-                create: result.items.map((item, index) => ({
-                  name: item.name,
-                  quantity: item.quantity,
-                  price: item.price,
-                  total: item.total,
-                  position: index,
-                })),
-              }
+            ? { create: parsedItemsCreateData(result.items, foodGroups) }
             : undefined,
       },
       select: { id: true },
     });
+
+    if (result.items.some((item) => !matchFoodGroupForItem(item.name, foodGroups))) {
+      queueReceiptItemClassification(receipt.id);
+    }
 
     return {
       outcome: result.status === "PENDING" ? "pending" : "failed",
@@ -138,6 +138,8 @@ async function createReviewReceipt(
   }
 }
 
+/// Imports an email as an independent Receipt with its own parsed fields and
+/// items. It intentionally never creates or modifies an Expense.
 export async function ingestReceiptEmail(
   email: IncomingReceiptEmail,
 ): Promise<IngestOutcome> {
@@ -167,6 +169,7 @@ export async function ingestReceiptEmail(
 
   const allowedMerchants = getAllowedReceiptMerchants();
   const parsed = parseReceiptEmail(email, APP_TIMEZONE);
+  const foodGroups = await loadFoodGroups();
 
   if (!parsed.ok) {
     if (
@@ -195,7 +198,7 @@ export async function ingestReceiptEmail(
       };
     }
 
-    return createReviewReceipt(email, parsed);
+    return createReviewReceipt(email, parsed, foodGroups);
   }
 
   const receipt = parsed.receipt;
@@ -223,56 +226,37 @@ export async function ingestReceiptEmail(
     };
   }
 
-  const categoryId = await resolveReceiptCategory(receipt.categoryHint);
-
   try {
-    const created = await prisma.expense.create({
+    const created = await prisma.receipt.create({
       data: {
-        amount: receipt.total,
-        currency: receipt.currency,
+        externalMessageId: email.externalMessageId,
+        senderEmail: email.senderEmail.toLowerCase(),
+        subject: email.subject || null,
         merchant: receipt.merchant,
-        note: null,
+        total: receipt.total,
+        currency: receipt.currency,
         spentAt: receipt.spentAt,
-        categoryId,
-        categorySource: "RECEIPT",
-        aiStatus: "PENDING",
-        aiRunAt: new Date(),
-        receipts: {
-          create: {
-            externalMessageId: email.externalMessageId,
-            senderEmail: email.senderEmail.toLowerCase(),
-            subject: email.subject || null,
-            receivedAt: email.receivedAt,
-            rawText: receipt.rawText,
-            status: "PARSED",
-            fn: receipt.fiscal.fn,
-            fd: receipt.fiscal.fd,
-            fpd: receipt.fiscal.fpd,
-            parsedAt: new Date(),
-            items: {
-              create: receipt.items.map((item, index) => ({
-                name: item.name,
-                quantity: item.quantity,
-                price: item.price,
-                total: item.total,
-                position: index,
-              })),
-            },
-          },
+        receivedAt: email.receivedAt,
+        rawText: receipt.rawText,
+        status: "PARSED",
+        fn: receipt.fiscal.fn,
+        fd: receipt.fiscal.fd,
+        fpd: receipt.fiscal.fpd,
+        parsedAt: new Date(),
+        items: {
+          create: parsedItemsCreateData(receipt.items, foodGroups),
         },
       },
-      select: {
-        id: true,
-        receipts: { select: { id: true }, take: 1 },
-      },
+      select: { id: true },
     });
 
-    kickAiWorker();
+    // Optional, budget-aware background pass for items that local rules could
+    // not classify. It never blocks the import.
+    queueReceiptItemClassification(created.id);
 
     return {
       outcome: "imported",
-      receiptId: created.receipts[0]?.id,
-      expenseId: created.id,
+      receiptId: created.id,
     };
   } catch (error) {
     if (isUniqueConstraintError(error)) {
@@ -280,24 +264,6 @@ export async function ingestReceiptEmail(
     }
     throw error;
   }
-}
-
-
-function parsedItemsCreateData(
-  items: Array<{
-    name: string;
-    quantity: string;
-    price: number;
-    total: number;
-  }>,
-) {
-  return items.map((item, index) => ({
-    name: item.name,
-    quantity: item.quantity,
-    price: item.price,
-    total: item.total,
-    position: index,
-  }));
 }
 
 /**
@@ -325,8 +291,7 @@ export async function reparseReceipt(receiptId: string): Promise<IngestOutcome> 
     return {
       outcome: "skipped",
       receiptId: existing.id,
-      expenseId: existing.expenseId,
-      reason: "Чек уже привязан к расходу",
+      reason: "Чек уже связан с финансовой операцией",
     };
   }
 
@@ -347,8 +312,7 @@ export async function reparseReceipt(receiptId: string): Promise<IngestOutcome> 
   }
 
   const email: IncomingReceiptEmail = {
-    externalMessageId:
-      existing.externalMessageId ?? `reparse:${existing.id}`,
+    externalMessageId: existing.externalMessageId ?? `reparse:${existing.id}`,
     senderEmail: existing.senderEmail ?? "",
     subject: existing.subject ?? "",
     text: existing.rawText,
@@ -358,6 +322,7 @@ export async function reparseReceipt(receiptId: string): Promise<IngestOutcome> 
 
   const allowedMerchants = getAllowedReceiptMerchants();
   const parsed = parseReceiptEmail(email, APP_TIMEZONE);
+  const foodGroups = await loadFoodGroups();
 
   if (!parsed.ok) {
     if (
@@ -377,6 +342,9 @@ export async function reparseReceipt(receiptId: string): Promise<IngestOutcome> 
         status: parsed.status,
         parseError: parsed.reason,
         parsedAt: null,
+        merchant: parsed.merchant,
+        total: parsed.total,
+        spentAt: parsed.spentAt,
         fn: parsed.fiscal.fn,
         fd: parsed.fiscal.fd,
         fpd: parsed.fiscal.fpd,
@@ -384,12 +352,14 @@ export async function reparseReceipt(receiptId: string): Promise<IngestOutcome> 
           ? {
               items: {
                 deleteMany: {},
-                create: parsedItemsCreateData(parsed.items),
+                create: parsedItemsCreateData(parsed.items, foodGroups),
               },
             }
           : {}),
       },
     });
+
+    if (parsed.items.length > 0) queueReceiptItemClassification(receiptId);
 
     return {
       outcome: parsed.status === "PENDING" ? "pending" : "failed",
@@ -398,9 +368,7 @@ export async function reparseReceipt(receiptId: string): Promise<IngestOutcome> 
     };
   }
 
-  if (
-    !isAllowedReceiptMerchant(parsed.receipt.merchant, allowedMerchants)
-  ) {
+  if (!isAllowedReceiptMerchant(parsed.receipt.merchant, allowedMerchants)) {
     return {
       outcome: "skipped",
       receiptId,
@@ -433,52 +401,33 @@ export async function reparseReceipt(receiptId: string): Promise<IngestOutcome> 
     };
   }
 
-  const categoryId = await resolveReceiptCategory(parsed.receipt.categoryHint);
-
   try {
-    const created = await prisma.$transaction(async (tx) => {
-      const expense = await tx.expense.create({
-        data: {
-          amount: parsed.receipt.total,
-          currency: parsed.receipt.currency,
-          merchant: parsed.receipt.merchant,
-          note: null,
-          spentAt: parsed.receipt.spentAt,
-          categoryId,
-          categorySource: "RECEIPT",
-          aiStatus: "PENDING",
-          aiRunAt: new Date(),
+    await prisma.receipt.update({
+      where: { id: receiptId },
+      data: {
+        status: "PARSED",
+        parsedAt: new Date(),
+        parseError: null,
+        merchant: parsed.receipt.merchant,
+        total: parsed.receipt.total,
+        currency: parsed.receipt.currency,
+        spentAt: parsed.receipt.spentAt,
+        rawText: parsed.receipt.rawText,
+        fn: parsed.receipt.fiscal.fn,
+        fd: parsed.receipt.fiscal.fd,
+        fpd: parsed.receipt.fiscal.fpd,
+        items: {
+          deleteMany: {},
+          create: parsedItemsCreateData(parsed.receipt.items, foodGroups),
         },
-        select: { id: true },
-      });
-
-      await tx.receipt.update({
-        where: { id: receiptId },
-        data: {
-          expense: { connect: { id: expense.id } },
-          status: "PARSED",
-          parsedAt: new Date(),
-          parseError: null,
-          rawText: parsed.receipt.rawText,
-          fn: parsed.receipt.fiscal.fn,
-          fd: parsed.receipt.fiscal.fd,
-          fpd: parsed.receipt.fiscal.fpd,
-          items: {
-            deleteMany: {},
-            create: parsedItemsCreateData(parsed.receipt.items),
-          },
-        },
-      });
-
-      return { expenseId: expense.id };
+      },
     });
 
-    kickAiWorker();
+    queueReceiptItemClassification(receiptId);
 
     return {
       outcome: "imported",
       receiptId,
-      expenseId: created.expenseId,
     };
   } catch (error) {
     if (isUniqueConstraintError(error)) {

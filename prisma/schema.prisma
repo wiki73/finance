@@ -1,4 +1,4 @@
-// Prisma schema for the personal expense tracker.
+// Prisma schema for the personal finance tracker.
 // Amounts and receipt item prices are stored as integers in minor currency units
 // (kopecks for RUB) to avoid floating point rounding errors.
 
@@ -28,13 +28,34 @@ enum AiStatus {
   FAILED
 }
 
+enum TransactionType {
+  EXPENSE
+  INCOME
+}
+
+/// MANUAL means the user registered the operation in the main finance tracker.
+/// RECEIPT_IMPORTED marks legacy auto-created expenses that must stay isolated
+/// from finance analytics until the user explicitly transfers them.
+enum ExpenseOrigin {
+  MANUAL
+  RECEIPT_IMPORTED
+}
+
+/// Provenance of a receipt item product group.
+enum ItemCategorySource {
+  NONE
+  RULES
+  AI
+  USER
+}
+
 model Category {
   id        String        @id @default(cuid())
   name      String        @unique
   color     String        @default("#6B7280")
   icon      String        @default("🏷️")
   createdAt DateTime      @default(now())
-  /// Root categories are general expense categories. Children of «Еда» are
+  /// Root categories are general finance categories. Children of «Еда» are
   /// product groups used to break receipt items down into meat, milk, bread, …
   parentId  String?
   parent    Category?     @relation("CategoryTree", fields: [parentId], references: [id], onDelete: Cascade)
@@ -47,32 +68,37 @@ model Category {
 }
 
 model Expense {
-  id             String         @id @default(cuid())
+  id             String          @id @default(cuid())
   /// Integer amount in minor currency units (e.g. 12550 = 125.50 RUB).
   amount         Int
-  currency       String         @default("RUB") @db.VarChar(3)
-  merchant       String
+  currency       String          @default("RUB") @db.VarChar(3)
+  /// Optional place/merchant or income source.
+  merchant       String?
   note           String?
   spentAt        DateTime
+  type           TransactionType @default(EXPENSE)
+  origin         ExpenseOrigin   @default(MANUAL)
   categoryId     String
-  category       Category       @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  category       Category        @relation(fields: [categoryId], references: [id], onDelete: Restrict)
   /// Category provenance and background classification bookkeeping.
-  categorySource CategorySource @default(USER)
-  aiStatus       AiStatus       @default(DONE)
-  aiAttempts     Int            @default(0)
-  aiRunAt        DateTime       @default(now())
+  categorySource CategorySource  @default(USER)
+  aiStatus       AiStatus        @default(DONE)
+  aiAttempts     Int             @default(0)
+  aiRunAt        DateTime        @default(now())
   aiLockedAt     DateTime?
   aiLastError    String?
   aiConfidence   Float?
   aiReason       String?
-  /// Receipts can be attached automatically (email import) or manually.
+  /// Explicitly linked receipts (manual transfer or legacy link).
   receipts       Receipt[]
-  createdAt      DateTime       @default(now())
-  updatedAt      DateTime       @updatedAt
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
 
   @@index([spentAt])
   @@index([categoryId, spentAt])
   @@index([aiStatus, aiRunAt])
+  @@index([origin, type, spentAt])
+  @@index([type, spentAt])
   @@map("expenses")
 }
 
@@ -84,13 +110,19 @@ enum ReceiptStatus {
 
 model Receipt {
   id                String        @id @default(cuid())
-  /// Optional so a receipt can be uploaded and parsed before an expense is created.
+  /// Optional explicit link to a finance operation. New imports stay unlinked.
   expenseId         String?
   expense           Expense?      @relation(fields: [expenseId], references: [id], onDelete: SetNull)
   /// RFC Message-ID (or a stable IMAP fallback) used to avoid importing the same email twice.
   externalMessageId String?       @unique
   senderEmail       String?
   subject           String?
+  /// Parsed purchase data. Stored on the receipt itself so the receipts module
+  /// is completely independent from finance operations.
+  merchant          String?
+  total             Int?
+  currency          String        @default("RUB") @db.VarChar(3)
+  spentAt           DateTime?
   receivedAt        DateTime?
   rawText           String?
   imageUrl          String?
@@ -112,27 +144,72 @@ model Receipt {
   @@index([expenseId])
   @@index([status])
   @@index([receivedAt])
+  @@index([spentAt])
   @@map("receipts")
 }
 
 model ReceiptItem {
-  id          String    @id @default(cuid())
-  receiptId   String
-  receipt     Receipt   @relation(fields: [receiptId], references: [id], onDelete: Cascade)
-  name        String
-  quantity    Decimal   @default(1) @db.Decimal(10, 3)
+  id              String             @id @default(cuid())
+  receiptId       String
+  receipt         Receipt            @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+  name            String
+  quantity        Decimal            @default(1) @db.Decimal(10, 3)
   /// Unit price in minor currency units.
-  price       Int
+  price           Int
   /// Line total in minor currency units.
-  total       Int
+  total           Int
   /// Position keeps the order of items exactly as they appeared in the receipt.
-  position    Int       @default(0)
-  /// Product group inside «Еда» (meat, milk, bread, …). Filled in the background.
-  foodGroupId String?
-  foodGroup   Category? @relation("ReceiptItemFoodGroup", fields: [foodGroupId], references: [id], onDelete: SetNull)
-  createdAt   DateTime  @default(now())
+  position        Int                @default(0)
+  /// Product group inside «Еда» (meat, milk, bread, …).
+  foodGroupId     String?
+  foodGroup       Category?          @relation("ReceiptItemFoodGroup", fields: [foodGroupId], references: [id], onDelete: SetNull)
+  foodGroupSource ItemCategorySource @default(NONE)
+  createdAt       DateTime           @default(now())
 
   @@index([receiptId])
   @@index([foodGroupId])
   @@map("receipt_items")
+}
+
+/// Manual savings accounts. Interest rates are stored in basis points
+/// (850 = 8.50% per year) to keep calculations deterministic.
+model SavingsAccount {
+  id            String            @id @default(cuid())
+  name          String
+  amount        Int               @default(0)
+  currency      String            @default("RUB") @db.VarChar(3)
+  annualRateBps Int?
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+  snapshots     SavingsSnapshot[]
+
+  @@map("savings_accounts")
+}
+
+model SavingsSnapshot {
+  id         String         @id @default(cuid())
+  accountId  String
+  account    SavingsAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  amount     Int
+  recordedAt DateTime       @default(now())
+  note       String?
+
+  @@index([accountId, recordedAt])
+  @@map("savings_snapshots")
+}
+
+/// Small durable cache for repeated AI classification results. The key includes
+/// a fingerprint of the user's current categories, so renames/deletions
+/// invalidate entries automatically.
+model AiClassificationCache {
+  id          String   @id @default(cuid())
+  kind        String
+  cacheKey    String   @unique
+  categoryId  String?
+  foodGroupId String?
+  confidence  Float?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("ai_classification_cache")
 }

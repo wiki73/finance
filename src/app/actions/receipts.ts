@@ -10,6 +10,7 @@ export async function syncReceiptsAction(): Promise<ReceiptSyncResult> {
   try {
     const stats = await syncReceipts();
     revalidatePath("/");
+    revalidatePath("/receipts");
     return { ok: true, stats };
   } catch (error) {
     if (error instanceof AppError) {

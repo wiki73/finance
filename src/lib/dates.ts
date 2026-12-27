@@ -183,3 +183,52 @@ export function dateTimeLocalInTimeZoneToISO(
 
   return zonedDateTimeToUtc(date, timeZone, { hour, minute }).toISOString();
 }
+
+export function getWeekDates(
+  timeZone: string,
+  now = new Date(),
+): { start: DateOnly; end: DateOnly } {
+  const today = getToday(timeZone, now);
+  const probe = new Date(Date.UTC(today.year, today.month - 1, today.day));
+  // Monday = 1, Sunday = 7. getUTCDay() returns 0 for Sunday.
+  const dayOfWeek = probe.getUTCDay();
+  const offsetFromMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
+  const start = addDays(today, -offsetFromMonday);
+  return { start, end: addDays(start, 6) };
+}
+
+export function countDaysInclusive(from: DateOnly, to: DateOnly): number {
+  const start = Date.UTC(from.year, from.month - 1, from.day);
+  const end = Date.UTC(to.year, to.month - 1, to.day);
+  return Math.max(1, Math.round((end - start) / 86_400_000) + 1);
+}
+
+export function enumerateDateOnly(from: DateOnly, to: DateOnly): DateOnly[] {
+  const result: DateOnly[] = [];
+  let current = from;
+  // Defensive cap: analytics never needs more than ten years of daily points.
+  for (let guard = 0; guard < 3660; guard += 1) {
+    result.push(current);
+    if (toDateOnlyString(current) >= toDateOnlyString(to)) break;
+    current = addDays(current, 1);
+  }
+  return result;
+}
+
+export function toMonthKey(date: DateOnly): string {
+  return `${date.year.toString().padStart(4, "0")}-${date.month
+    .toString()
+    .padStart(2, "0")}`;
+}
+
+export function compareDateOnly(a: DateOnly, b: DateOnly): number {
+  return toDateOnlyString(a).localeCompare(toDateOnlyString(b));
+}
+
+export function minDateOnly(a: DateOnly, b: DateOnly): DateOnly {
+  return compareDateOnly(a, b) <= 0 ? a : b;
+}
+
+export function maxDateOnly(a: DateOnly, b: DateOnly): DateOnly {
+  return compareDateOnly(a, b) >= 0 ? a : b;
+}

@@ -22,16 +22,15 @@ const currencySchema = z
   .toUpperCase()
   .regex(/^[A-Z]{3}$/, { error: "Валюта должна быть трёхбуквенным кодом" });
 
-const merchantSchema = z
-  .string({ error: "Укажите место траты" })
-  .trim()
-  .min(1, { error: "Укажите место траты" })
-  .max(120, { error: "Название не должно быть длиннее 120 символов" });
-
-const noteSchema = z.union([
-  z.string().trim().max(500, { error: "Заметка слишком длинная" }),
-  z.null(),
-]);
+const optionalTextSchema = (max: number, message: string) =>
+  z.preprocess(
+    (value) => {
+      if (typeof value !== "string") return value;
+      const trimmed = value.trim();
+      return trimmed.length === 0 ? null : trimmed;
+    },
+    z.union([z.string().max(max, { error: message }), z.null()]).optional(),
+  );
 
 const spentAtSchema = z.iso
   .datetime({ offset: true, error: "Укажите корректные дату и время" })
@@ -42,13 +41,18 @@ const categoryIdSchema = z
   .trim()
   .min(1, { error: "Выберите категорию" });
 
+const typeSchema = z.enum(["EXPENSE", "INCOME"], {
+  error: "Тип операции должен быть EXPENSE или INCOME",
+});
+
 export const createExpenseSchema = z.object({
   amount: amountSchema,
   currency: currencySchema.default("RUB"),
-  merchant: merchantSchema,
-  note: noteSchema.optional(),
+  merchant: optionalTextSchema(120, "Название не должно быть длиннее 120 символов"),
+  note: optionalTextSchema(500, "Заметка слишком длинная"),
   spentAt: spentAtSchema,
-  /// Omit to let the background classifier pick a category.
+  type: typeSchema.default("EXPENSE"),
+  /// Omit to let rules/background classifier pick a category.
   categoryId: categoryIdSchema.optional(),
 });
 
@@ -56,9 +60,10 @@ export const updateExpenseSchema = z
   .object({
     amount: amountSchema.optional(),
     currency: currencySchema.optional(),
-    merchant: merchantSchema.optional(),
-    note: noteSchema.optional(),
+    merchant: optionalTextSchema(120, "Название не должно быть длиннее 120 символов"),
+    note: optionalTextSchema(500, "Заметка слишком длинная"),
     spentAt: spentAtSchema.optional(),
+    type: typeSchema.optional(),
     categoryId: categoryIdSchema.optional(),
   })
   .refine((value) => Object.keys(value).length > 0, {
@@ -68,10 +73,16 @@ export const updateExpenseSchema = z
 export const expenseQuerySchema = z
   .object({
     categoryId: z.string().trim().min(1).optional(),
+    type: typeSchema.optional(),
+    q: z
+      .string()
+      .trim()
+      .max(120, { error: "Поисковая строка слишком длинная" })
+      .optional(),
     from: dateOnlySchema.optional(),
     to: dateOnlySchema.optional(),
     range: z.enum(["all"]).optional(),
-    limit: z.coerce.number().int().min(1).max(200).optional(),
+    limit: z.coerce.number().int().min(1).max(500).optional(),
   })
   .superRefine((value, ctx) => {
     if (value.range === "all" && (value.from || value.to)) {

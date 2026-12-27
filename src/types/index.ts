@@ -3,13 +3,23 @@ export type CategoryDTO = {
   name: string;
   color: string;
   icon: string;
+  parentId?: string | null;
+  kind?: "expense" | "food";
+  usageCount?: number;
+  isSystem?: boolean;
 };
+
+export type TransactionType = "EXPENSE" | "INCOME";
+
+export type ExpenseOrigin = "MANUAL" | "RECEIPT_IMPORTED";
 
 export type ReceiptStatus = "PENDING" | "PARSED" | "FAILED";
 
 export type CategorySource = "USER" | "AI" | "RECEIPT" | "PENDING" | "FALLBACK";
 
 export type AiStatus = "PENDING" | "PROCESSING" | "DONE" | "FAILED";
+
+export type ItemCategorySource = "NONE" | "RULES" | "AI" | "USER";
 
 export type ReceiptItemDTO = {
   id: string;
@@ -18,11 +28,16 @@ export type ReceiptItemDTO = {
   price: number;
   total: number;
   foodGroup: CategoryDTO | null;
+  foodGroupSource: ItemCategorySource;
 };
 
 export type ReceiptSummaryDTO = {
   id: string;
   status: ReceiptStatus;
+  merchant: string | null;
+  total: number | null;
+  currency: string;
+  spentAt: string | null;
   subject: string | null;
   senderEmail: string | null;
   receivedAt: string | null;
@@ -32,6 +47,7 @@ export type ReceiptSummaryDTO = {
 
 export type ReceiptDetailDTO = ReceiptSummaryDTO & {
   expenseId: string | null;
+  transferredToFinance: boolean;
   rawText: string | null;
   imageUrl: string | null;
   parseError: string | null;
@@ -46,9 +62,11 @@ export type ExpenseDTO = {
   id: string;
   amount: number;
   currency: string;
-  merchant: string;
+  merchant: string | null;
   note: string | null;
   spentAt: string;
+  type: TransactionType;
+  origin: ExpenseOrigin;
   categoryId: string;
   category: CategoryDTO;
   categorySource: CategorySource;
@@ -74,10 +92,11 @@ export type ProblemReceiptDTO = ReceiptSummaryDTO & {
 
 export type AttachableExpenseDTO = {
   id: string;
-  merchant: string;
+  merchant: string | null;
   amount: number;
   currency: string;
   spentAt: string;
+  type: TransactionType;
 };
 
 export type ReceiptSyncStats = {
@@ -105,18 +124,142 @@ export type SummaryCategoryDTO = {
   share: number;
 };
 
-export type FoodGroupSummaryDTO = {
-  group: CategoryDTO;
+export type PeriodView = {
+  from: string | null;
+  to: string | null;
+  allTime: boolean;
+  preset: "today" | "week" | "current-month" | "previous-month" | "custom" | "all";
+  label: string;
+};
+
+export type SummaryDTO = {
+  /// Finance expenses only. Receipts are intentionally excluded.
   total: number;
-  count: number;
+  income: number;
+  balance: number;
+  expenseCount: number;
+  incomeCount: number;
+  currency: string;
+  byCategory: SummaryCategoryDTO[];
+  period: PeriodView;
+};
+
+export type FinancePeriodTotalsDTO = {
+  expense: number;
+  income: number;
+  balance: number;
+  expenseCount: number;
+  incomeCount: number;
+};
+
+export type FinanceChartPointDTO = {
+  key: string;
+  label: string;
+  expense: number;
+  income: number;
+};
+
+export type TopExpenseDTO = {
+  id: string;
+  amount: number;
+  merchant: string | null;
+  note: string | null;
+  spentAt: string;
+  category: CategoryDTO;
+};
+
+export type MonthComparisonDTO = {
+  currentExpense: number;
+  previousExpense: number;
+  currentIncome: number;
+  previousIncome: number;
+  deltaExpense: number;
+  deltaExpensePercent: number | null;
+};
+
+export type FinanceAnalyticsDTO = {
+  period: PeriodView;
+  todayExpense: number;
+  weekExpense: number;
+  monthExpense: number;
+  monthIncome: number;
+  monthBalance: number;
+  selected: FinancePeriodTotalsDTO;
+  comparison: MonthComparisonDTO;
+  byCategory: SummaryCategoryDTO[];
+  daily: FinanceChartPointDTO[];
+  monthly: FinanceChartPointDTO[];
+  topExpenses: TopExpenseDTO[];
+  averageDailyExpense: number;
+  averageDailyIncome: number;
+  activeDays: number;
+};
+
+export type ReceiptCategoryAnalyticsDTO = {
+  category: CategoryDTO | null;
+  total: number;
+  itemCount: number;
   share: number;
 };
 
-export type FoodSummaryDTO = {
-  /// Sum of receipt line totals that have a product group.
+export type ReceiptTrendPointDTO = {
+  key: string;
+  label: string;
   total: number;
+  receiptCount: number;
+};
+
+export type TopProductDTO = {
+  name: string;
+  occurrences: number;
+  total: number;
+  latestPrice: number;
+  previousPrice: number | null;
+  priceChangePercent: number | null;
+  lastPurchasedAt: string | null;
+};
+
+export type ReceiptAnalyticsDTO = {
+  period: PeriodView;
+  totalSpend: number;
+  receiptCount: number;
   itemCount: number;
-  byGroup: FoodGroupSummaryDTO[];
+  averageReceipt: number;
+  categorizedItemCount: number;
+  uncategorizedItemCount: number;
+  byCategory: ReceiptCategoryAnalyticsDTO[];
+  daily: ReceiptTrendPointDTO[];
+  monthly: ReceiptTrendPointDTO[];
+  topProducts: TopProductDTO[];
+};
+
+export type SavingsAccountDTO = {
+  id: string;
+  name: string;
+  amount: number;
+  currency: string;
+  annualRateBps: number | null;
+  estimatedMonthlyIncome: number;
+  estimatedAnnualIncome: number;
+  previousAmount: number | null;
+  changeAmount: number | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type SavingsHistoryPointDTO = {
+  recordedAt: string;
+  total: number;
+};
+
+export type SavingsSummaryDTO = {
+  total: number;
+  estimatedMonthlyIncome: number;
+  estimatedAnnualIncome: number;
+  accountCount: number;
+  previousTotal: number | null;
+  changeAmount: number | null;
+  history: SavingsHistoryPointDTO[];
 };
 
 export type AiOverviewDTO = {
@@ -127,23 +270,6 @@ export type AiOverviewDTO = {
   foodGroupCount: number;
   pendingFoodItems: number;
   lastError: string | null;
-};
-
-export type PeriodView = {
-  from: string | null;
-  to: string | null;
-  allTime: boolean;
-  preset: "current-month" | "previous-month" | "custom" | "all";
-  label: string;
-};
-
-export type SummaryDTO = {
-  total: number;
-  expenseCount: number;
-  currency: string;
-  byCategory: SummaryCategoryDTO[];
-  food: FoodSummaryDTO;
-  period: PeriodView;
 };
 
 export type ApiErrorPayload = {

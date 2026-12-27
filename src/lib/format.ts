@@ -128,3 +128,14 @@ export function nowAsDateTimeLocalValue(): string {
   const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
   return local.toISOString().slice(0, 16);
 }
+
+export function formatPercent(value: number, fractionDigits = 1): string {
+  return new Intl.NumberFormat("ru-RU", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: fractionDigits,
+  }).format(value) + "%";
+}
+
+export function formatBpsAsPercent(basisPoints: number): string {
+  return formatPercent(basisPoints / 100, 2).replace(",00%", "%");
+}

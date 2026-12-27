@@ -1,33 +1,17 @@
-import { AiCategorizationPanel } from "@/components/ai-categorization-panel";
+import Link from "next/link";
+
 import { CategoryManager } from "@/components/category-manager";
 import { ExpenseFilters } from "@/components/expense-filters";
-import { FoodBreakdown } from "@/components/food-breakdown";
 import { ExpenseList } from "@/components/expense-list";
-import { WalletIcon } from "@/components/icons";
-import { ProblemReceipts } from "@/components/problem-receipts";
+import { FinanceKpiGrid } from "@/components/finance-kpi-grid";
+import { ArrowUpRightIcon } from "@/components/icons";
 import { QuickAddForm } from "@/components/quick-add-form";
-import { ReceiptSyncPanel } from "@/components/receipt-sync-panel";
-import { SummaryCard } from "@/components/summary-card";
 import { APP_TIMEZONE } from "@/lib/config";
-import { toDateOnlyString } from "@/lib/dates";
-import {
-  getAllowedReceiptMerchants,
-  getAccountingStartDate,
-} from "@/lib/receipts/config";
 import { resolveExpenseFilter, getPresetPeriods } from "@/lib/filters";
-import { getAiOverview } from "@/lib/services/ai";
-import {
-  listCategories,
-  listFoodGroups,
-} from "@/lib/services/categories";
-import {
-  listAttachableExpenses,
-  listExpenses,
-} from "@/lib/services/expenses";
-import {
-  getReceiptOverview,
-  listProblemReceipts,
-} from "@/lib/services/receipts";
+import { formatMoney } from "@/lib/format";
+import { getFinanceAnalytics } from "@/lib/services/analytics";
+import { listCategories, listFoodGroups } from "@/lib/services/categories";
+import { listExpenses } from "@/lib/services/expenses";
 import { getSummary } from "@/lib/services/summary";
 import {
   expenseQuerySchema,
@@ -51,7 +35,7 @@ function formatToday(timeZone: string): string {
   return label.charAt(0).toUpperCase() + label.slice(1);
 }
 
-export default async function HomePage({ searchParams }: HomePageProps) {
+export default async function FinancePage({ searchParams }: HomePageProps) {
   const rawParams = await searchParams;
   const parsedQuery = expenseQuerySchema.safeParse(
     queryRecordFromSearchParams(rawParams),
@@ -60,27 +44,21 @@ export default async function HomePage({ searchParams }: HomePageProps) {
   const query: ExpenseQuery = parsedQuery.success ? parsedQuery.data : {};
   const filter = resolveExpenseFilter(query, APP_TIMEZONE);
   const presetPeriods = getPresetPeriods(APP_TIMEZONE);
-  const accountingStartDate = toDateOnlyString(getAccountingStartDate());
-  const allowedReceiptMerchants = getAllowedReceiptMerchants();
 
-  const [
-    categories,
-    foodGroups,
-    expenses,
-    summary,
-    receiptOverview,
-    problemReceipts,
-    attachableExpenses,
-    aiOverview,
-  ] = await Promise.all([
+  const [categories, foodGroups, expenses, summary, analytics] = await Promise.all([
     listCategories(),
     listFoodGroups(),
-    listExpenses(filter),
+    listExpenses(filter, 200),
     getSummary(filter),
-    getReceiptOverview(),
-    listProblemReceipts(20),
-    listAttachableExpenses(50),
-    getAiOverview(),
+    getFinanceAnalytics(
+      {
+        ...filter,
+        categoryId: undefined,
+        type: undefined,
+        q: undefined,
+      },
+      APP_TIMEZONE,
+    ),
   ]);
 
   function makeFilterHref(values: {
@@ -90,6 +68,8 @@ export default async function HomePage({ searchParams }: HomePageProps) {
   }): string {
     const params = new URLSearchParams();
     if (filter.categoryId) params.set("categoryId", filter.categoryId);
+    if (filter.type) params.set("type", filter.type);
+    if (filter.q) params.set("q", filter.q);
     if (values.allTime) params.set("range", "all");
     if (values.from) params.set("from", values.from);
     if (values.to) params.set("to", values.to);
@@ -98,6 +78,8 @@ export default async function HomePage({ searchParams }: HomePageProps) {
   }
 
   const presetLinks = {
+    today: makeFilterHref({ from: presetPeriods.today.from, to: presetPeriods.today.to }),
+    week: makeFilterHref({ from: presetPeriods.week.from, to: presetPeriods.week.to }),
     current: makeFilterHref({
       from: presetPeriods.current.from,
       to: presetPeriods.current.to,
@@ -109,93 +91,88 @@ export default async function HomePage({ searchParams }: HomePageProps) {
     all: makeFilterHref({ allTime: true }),
   };
 
+  const operationCount =
+    filter.type === "INCOME"
+      ? summary.incomeCount
+      : filter.type === "EXPENSE"
+        ? summary.expenseCount
+        : summary.expenseCount + summary.incomeCount;
+
   return (
-    <div className="page-shell">
-      <a className="skip-link" href="#main-content">
-        Перейти к содержимому
-      </a>
-
-      <header className="topbar">
-        <a href="/" className="brand">
-          <span className="brand-mark" aria-hidden="true">
-            <WalletIcon width={23} height={23} />
-          </span>
-          <span className="brand-copy">
-            <strong>Траты</strong>
-          </span>
-        </a>
-
-        <div className="topbar-right">
-          <span className="today-label">{formatToday(APP_TIMEZONE)}</span>
+    <div className="finance-page">
+      <header className="page-heading-row">
+        <div>
+          <p className="eyebrow">{formatToday(APP_TIMEZONE)}</p>
+          <h1 className="page-title">Финансы</h1>
+          <p className="page-subtitle">
+            Доходы и расходы, которые вы внесли вручную. Чеки и накопления
+            учитываются отдельно.
+          </p>
+        </div>
+        <div className="page-actions">
+          <Link href="/finance/analytics" className="secondary-button">
+            Аналитика
+            <ArrowUpRightIcon width={16} height={16} />
+          </Link>
           <CategoryManager categories={categories} foodGroups={foodGroups} />
         </div>
       </header>
 
-      <main id="main-content">
-        <h1 className="sr-only">Траты — личный учёт расходов</h1>
+      <FinanceKpiGrid analytics={analytics} timeZone={APP_TIMEZONE} />
 
-        <SummaryCard summary={summary} />
-
-        <FoodBreakdown
-          food={summary.food}
-          periodLabel={summary.period.label}
-          currency={summary.currency}
-        />
-
-        <ReceiptSyncPanel
-          overview={receiptOverview}
-          timeZone={APP_TIMEZONE}
-          accountingStartDate={accountingStartDate}
-          allowedMerchants={allowedReceiptMerchants}
-        />
-
-        <AiCategorizationPanel overview={aiOverview} />
-
-        <div className="workspace">
-          <aside className="workspace-sidebar">
-            <QuickAddForm
-              categories={categories}
-              timeZone={APP_TIMEZONE}
-              defaultSpentAt={new Date().toISOString()}
-            />
-          </aside>
-
-          <section className="panel expenses-panel" aria-labelledby="expenses-title">
-            <span id="expenses-title" className="sr-only">
-              История расходов
-            </span>
-            <ExpenseFilters
-              categories={categories}
-              period={filter.period}
-              categoryId={filter.categoryId}
-              presetLinks={presetLinks}
-              expenseCount={summary.expenseCount}
-              invalidFilter={invalidFilter}
-            />
-            <ExpenseList
-              expenses={expenses}
-              categories={categories}
-              timeZone={APP_TIMEZONE}
-              periodExpenseCount={summary.expenseCount}
-            />
-          </section>
+      <section className="period-strip panel reveal-card" aria-label="Итоги выбранного периода">
+        <div>
+          <span>Период</span>
+          <strong>{summary.period.label}</strong>
         </div>
+        <div>
+          <span>Доходы</span>
+          <strong className="value-positive">{formatMoney(summary.income, summary.currency)}</strong>
+        </div>
+        <div>
+          <span>Расходы</span>
+          <strong>{formatMoney(summary.total, summary.currency)}</strong>
+        </div>
+        <div>
+          <span>Разница</span>
+          <strong className={summary.balance < 0 ? "value-negative" : "value-positive"}>
+            {summary.balance > 0 ? "+" : summary.balance < 0 ? "−" : ""}
+            {formatMoney(Math.abs(summary.balance), summary.currency)}
+          </strong>
+        </div>
+      </section>
 
-        {receiptOverview.counts.PENDING + receiptOverview.counts.FAILED > 0 ? (
-          <ProblemReceipts
-            receipts={problemReceipts}
-            totalCount={
-              receiptOverview.counts.PENDING + receiptOverview.counts.FAILED
-            }
-            attachableExpenses={attachableExpenses}
+      <div className="workspace">
+        <aside className="workspace-sidebar">
+          <QuickAddForm
+            categories={categories}
             timeZone={APP_TIMEZONE}
+            defaultSpentAt={new Date().toISOString()}
           />
-        ) : null}
-      </main>
+        </aside>
 
-      <footer className="site-footer">
-        <span>Траты · {new Date().getFullYear()}</span>
-      </footer>
+        <section className="panel expenses-panel" aria-labelledby="operations-title">
+          <span id="operations-title" className="sr-only">
+            История операций
+          </span>
+          <ExpenseFilters
+            categories={categories}
+            period={filter.period}
+            categoryId={filter.categoryId}
+            type={filter.type}
+            q={filter.q}
+            presetLinks={presetLinks}
+            operationCount={operationCount}
+            invalidFilter={invalidFilter}
+          />
+          <ExpenseList
+            expenses={expenses}
+            categories={categories}
+            timeZone={APP_TIMEZONE}
+            periodOperationCount={operationCount}
+          />
+        </section>
+      </div>
     </div>
   );
 }

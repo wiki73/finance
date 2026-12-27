@@ -56,7 +56,11 @@ export function ExpenseReceiptDialog({
     receipt?.items.reduce((sum, item) => sum + item.total, 0) ?? null;
 
   return (
-    <Modal title={expense.merchant} eyebrow="Чек из почты" onClose={onClose}>
+    <Modal
+      title={expense.merchant || "Чек из почты"}
+      eyebrow="Привязанный чек"
+      onClose={onClose}
+    >
       {isLoading ? (
         <div className="receipt-loading">
           <SpinnerIcon className="spinner" />
@@ -72,7 +76,7 @@ export function ExpenseReceiptDialog({
             <div>
               <p className="eyebrow">Итоговая сумма</p>
               <strong className="receipt-hero-total">
-                {formatMoney(detail.amount, detail.currency)}
+                {formatMoney(receipt.total ?? detail.amount, receipt.currency)}
               </strong>
             </div>
             <div className="receipt-hero-meta">
@@ -84,6 +88,10 @@ export function ExpenseReceiptDialog({
           </div>
 
           <div className="receipt-meta-grid">
+            <div>
+              <span>Магазин</span>
+              <strong>{receipt.merchant || "Не указан"}</strong>
+            </div>
             <div>
               <span>Письмо</span>
               <strong>{receipt.subject || "Без темы"}</strong>

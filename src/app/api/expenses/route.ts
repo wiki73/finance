@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { errorResponse, readJsonBody } from "@/lib/api/handler";
-import { APP_TIMEZONE, MAX_LIST_ITEMS } from "@/lib/config";
+import { APP_TIMEZONE } from "@/lib/config";
 import { resolveExpenseFilter } from "@/lib/filters";
 import { createExpense, listExpenses } from "@/lib/services/expenses";
 import {
@@ -17,7 +17,7 @@ export async function GET(request: Request) {
     const params = new URL(request.url).searchParams;
     const query = expenseQuerySchema.parse(queryRecordFromSearchParams(params));
     const filter = resolveExpenseFilter(query, APP_TIMEZONE);
-    const limit = Math.min(query.limit ?? MAX_LIST_ITEMS, MAX_LIST_ITEMS);
+    const limit = query.limit ?? 200;
     const data = await listExpenses(filter, limit);
 
     return NextResponse.json({

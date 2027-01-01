@@ -1,14 +1,23 @@
+name: finance
+
 services:
   db:
-    image: postgres:17-alpine
+    image: postgres:16-alpine
+    container_name: finance_home_db
+    profiles: ["local-db"]
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-expenses}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-expenses}
-      POSTGRES_DB: ${POSTGRES_DB:-expenses}
+      POSTGRES_USER: ${POSTGRES_USER:-finance}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-finance}
       TZ: ${APP_TIMEZONE:-Europe/Moscow}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5436}:5432"
     volumes:
       - expenses_pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -21,20 +30,28 @@ services:
       timeout: 5s
       retries: 10
       start_period: 5s
+    networks:
+      - global_db_network
 
   app:
     build:
       context: .
       dockerfile: Dockerfile
+    container_name: finance
     restart: unless-stopped
     init: true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     ports:
-      - "${APP_PORT:-3000}:3000"
+      - "127.0.0.1:${APP_PORT:-3016}:3000"
     environment:
       NODE_ENV: production
       TZ: ${APP_TIMEZONE:-Europe/Moscow}
       APP_TIMEZONE: ${APP_TIMEZONE:-Europe/Moscow}
-      DATABASE_URL: postgresql://${POSTGRES_USER:-expenses}:${POSTGRES_PASSWORD:-expenses}@db:5432/${POSTGRES_DB:-expenses}?schema=public
+      DATABASE_URL: postgresql://${POSTGRES_USER:-finance}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-finance}?schema=public
       IMAP_HOST: ${IMAP_HOST:-imap.gmail.com}
       IMAP_PORT: ${IMAP_PORT:-993}
       IMAP_USER: ${IMAP_USER:-}
@@ -55,6 +72,7 @@ services:
     depends_on:
       db:
         condition: service_healthy
+        required: false
     command: >
       sh -c "npx prisma migrate deploy &&
              npx prisma db seed &&
@@ -71,6 +89,13 @@ services:
       timeout: 5s
       retries: 5
       start_period: 20s
+    networks:
+      - global_db_network
 
 volumes:
   expenses_pgdata:
+
+networks:
+  global_db_network:
+    name: global_db_network
+    external: true

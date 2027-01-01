@@ -6,7 +6,7 @@
 2. **Чеки** — импорт чеков «Пятёрочки» из Gmail по IMAP, товары, категории продуктов, динамика покупок и цен.
 3. **Сбережения** — ручной учёт счетов и накоплений, необязательная годовая ставка, расчётный прогноз дохода и история изменений.
 
-Стек: **Next.js 16 (App Router, TypeScript)**, **React 19**, **PostgreSQL 17**, **Prisma 6**, **Zod**. Приложение адаптировано для телефона и подготовлено как устанавливаемая PWA.
+Стек: **Next.js 16 (App Router, TypeScript)**, **React 19**, **PostgreSQL**, **Prisma 6**, **Zod**. Приложение адаптировано для телефона и подготовлено как устанавливаемая PWA.
 
 ## Главный принцип: изоляция разделов
 
@@ -20,12 +20,25 @@
 
 ```bash
 cp .env.example .env
-docker compose up --build
+docker network create global_db_network 2>/dev/null || true
+docker compose --profile local-db up --build
 ```
 
 Откройте [http://localhost:3000](http://localhost:3000). При старте контейнер применяет миграции Prisma и идемпотентный сид категорий.
 
 Остановить: `docker compose down`. Удалить контейнеры вместе с данными: `docker compose down -v`.
+
+## Деплой на сервере
+
+Прод-экземпляр: `https://finance.lifecycleservices.ru`, контейнер `finance`, порт
+`127.0.0.1:3016`, база `finance` в общем контейнере `db` (сеть `global_db_network`).
+Вход закрыт единым входом (SSO) на Caddy. Собственный PostgreSQL в compose спрятан
+под профиль `local-db` и нужен только локальной разработке.
+
+```bash
+cd /home/pocanoid/lifecycleservices/finance
+docker compose up -d --build
+```
 
 ## Локальная разработка
 
@@ -33,7 +46,7 @@ docker compose up --build
 
 ```bash
 cp .env.example .env
-docker compose up -d db
+docker compose --profile local-db up -d db
 npm ci
 npm run db:generate
 npm run db:deploy
@@ -62,7 +75,7 @@ npm run dev
 | `AI_MAX_ATTEMPTS` | Максимум попыток | `5` |
 | `AI_WORKER_BATCH_SIZE` | Размер пачки | `5` |
 
-Для реального деплоя замените пароли и не публикуйте приложение в интернет без аутентификации: MVP рассчитан на личное использование.
+Для реального деплоя замените пароли и не публикуйте приложение в интернет без аутентификации: MVP рассчитан на личное использование. На сервере доступ закрыт SSO на обратном прокси.
 
 ## Команды
 

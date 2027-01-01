@@ -97,10 +97,14 @@ async function classifyWithAi(
 /// Classifies uncategorized receipt items. Rules are always tried first, then
 /// repeated item names are served from a durable cache, and only the remaining
 /// names are sent to the model in one small batch.
-export async function classifyReceiptItemsWithAi(receiptId: string): Promise<number> {
+export async function classifyReceiptItemsWithAi(
+  ownerId: string,
+  receiptId: string,
+): Promise<number> {
   const pendingItems = await prisma.receiptItem.findMany({
     where: {
       receiptId,
+      receipt: { ownerId },
       foodGroupId: null,
       foodGroupSource: { not: "USER" },
     },
@@ -109,7 +113,7 @@ export async function classifyReceiptItemsWithAi(receiptId: string): Promise<num
   });
   if (pendingItems.length === 0) return 0;
 
-  const foodGroups = await listFoodGroups();
+  const foodGroups = await listFoodGroups(ownerId);
   if (foodGroups.length === 0) return 0;
 
   let updated = 0;
@@ -130,6 +134,7 @@ export async function classifyReceiptItemsWithAi(receiptId: string): Promise<num
     await prisma.receiptItem.updateMany({
       where: {
         id: item.id,
+        receipt: { ownerId },
         foodGroupId: null,
         foodGroupSource: { not: "USER" },
       },
@@ -145,7 +150,7 @@ export async function classifyReceiptItemsWithAi(receiptId: string): Promise<num
   // 2. Look up already classified identical product names.
   const keys = remaining.map((item) => buildCacheKey(item.name, foodGroups));
   const cached = await prisma.aiClassificationCache.findMany({
-    where: { cacheKey: { in: keys } },
+    where: { ownerId, cacheKey: { in: keys } },
     select: { cacheKey: true, foodGroupId: true },
   });
   const cacheMap = new Map(
@@ -163,6 +168,7 @@ export async function classifyReceiptItemsWithAi(receiptId: string): Promise<num
       await prisma.receiptItem.updateMany({
         where: {
           id: item.id,
+          receipt: { ownerId },
           foodGroupId: null,
           foodGroupSource: { not: "USER" },
         },
@@ -190,15 +196,22 @@ export async function classifyReceiptItemsWithAi(receiptId: string): Promise<num
       await prisma.receiptItem.updateMany({
         where: {
           id: item.id,
+          receipt: { ownerId },
           foodGroupId: null,
           foodGroupSource: { not: "USER" },
         },
         data: { foodGroupId: groupId, foodGroupSource: "AI" },
       });
       await prisma.aiClassificationCache.upsert({
-        where: { cacheKey: keys[remaining.indexOf(item)] },
+        where: {
+          ownerId_cacheKey: {
+            ownerId,
+            cacheKey: keys[remaining.indexOf(item)],
+          },
+        },
         update: { foodGroupId: groupId },
         create: {
+          ownerId,
           kind: "receipt_item",
           cacheKey: keys[remaining.indexOf(item)],
           foodGroupId: groupId,
@@ -217,19 +230,23 @@ export async function classifyReceiptItemsWithAi(receiptId: string): Promise<num
   return updated;
 }
 
-export function kickReceiptItemClassification(receiptId: string): void {
+export function kickReceiptItemClassification(
+  ownerId: string,
+  receiptId: string,
+): void {
   if (!isAiConfigured() || !getAiConfig().workerEnabled) return;
   const inFlight = getInFlightSet();
-  if (inFlight.has(receiptId)) return;
-  inFlight.add(receiptId);
+  const key = `${ownerId}:${receiptId}`;
+  if (inFlight.has(key)) return;
+  inFlight.add(key);
 
   setTimeout(() => {
-    void classifyReceiptItemsWithAi(receiptId)
+    void classifyReceiptItemsWithAi(ownerId, receiptId)
       .catch((error) => {
         console.error("[receipt-ai] background classification failed", error);
       })
       .finally(() => {
-        inFlight.delete(receiptId);
+        inFlight.delete(key);
       });
   }, 0);
 }

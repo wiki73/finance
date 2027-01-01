@@ -187,6 +187,7 @@ function receiptDateWhere(
 }
 
 export async function listReceipts(
+  ownerId: string,
   filter: ResolvedDateFilter & {
     status?: ReceiptQuery["status"];
     categoryId?: string;
@@ -197,6 +198,7 @@ export async function listReceipts(
   const dateWhere = receiptDateWhere(filter.from, filter.toExclusive);
 
   const where: Prisma.ReceiptWhereInput = {
+    ownerId,
     ...(status === "PROBLEM"
       ? { status: { in: ["PENDING", "FAILED"] } }
       : status && status !== "ALL"
@@ -222,9 +224,12 @@ export async function listReceipts(
   return receipts.map(toReceiptSummary);
 }
 
-export async function listProblemReceipts(limit = 20): Promise<ProblemReceiptDTO[]> {
+export async function listProblemReceipts(
+  ownerId: string,
+  limit = 20,
+): Promise<ProblemReceiptDTO[]> {
   const receipts = await prisma.receipt.findMany({
-    where: { status: { in: ["PENDING", "FAILED"] } },
+    where: { ownerId, status: { in: ["PENDING", "FAILED"] } },
     orderBy: [{ receivedAt: "desc" }, { createdAt: "desc" }],
     take: limit,
     select: problemReceiptSelect,
@@ -233,14 +238,18 @@ export async function listProblemReceipts(limit = 20): Promise<ProblemReceiptDTO
   return receipts.map(toProblemReceipt);
 }
 
-export async function getReceiptOverview(): Promise<ReceiptOverview> {
+export async function getReceiptOverview(
+  ownerId: string,
+): Promise<ReceiptOverview> {
   const [grouped, latestParsed] = await Promise.all([
     prisma.receipt.groupBy({
       by: ["status"],
+      where: { ownerId },
       _count: { _all: true },
     }),
     prisma.receipt.findFirst({
       where: {
+        ownerId,
         status: "PARSED",
         externalMessageId: { not: null },
       },
@@ -265,9 +274,12 @@ export async function getReceiptOverview(): Promise<ReceiptOverview> {
   };
 }
 
-export async function getReceiptDetail(id: string): Promise<ReceiptDetailDTO> {
-  const receipt = await prisma.receipt.findUnique({
-    where: { id },
+export async function getReceiptDetail(
+  ownerId: string,
+  id: string,
+): Promise<ReceiptDetailDTO> {
+  const receipt = await prisma.receipt.findFirst({
+    where: { id, ownerId },
     select: receiptDetailSelect,
   });
 
@@ -278,11 +290,12 @@ export async function getReceiptDetail(id: string): Promise<ReceiptDetailDTO> {
 /// Explicit manual link between a receipt and an already existing finance
 /// operation. It never changes the operation amount/category or starts AI.
 export async function attachReceiptToExpense(
+  ownerId: string,
   receiptId: string,
   expenseId: string,
 ): Promise<ReceiptSummaryDTO> {
-  const receipt = await prisma.receipt.findUnique({
-    where: { id: receiptId },
+  const receipt = await prisma.receipt.findFirst({
+    where: { id: receiptId, ownerId },
     select: { id: true, expenseId: true },
   });
 
@@ -291,8 +304,8 @@ export async function attachReceiptToExpense(
     throw new ConflictError("Чек уже привязан к другой операции");
   }
 
-  const expense = await prisma.expense.findUnique({
-    where: { id: expenseId },
+  const expense = await prisma.expense.findFirst({
+    where: { id: expenseId, ownerId },
     select: { id: true, origin: true },
   });
   if (!expense || expense.origin !== "MANUAL") {
@@ -317,11 +330,12 @@ export async function attachReceiptToExpense(
 /// If a legacy auto-created expense exists, it is preserved and becomes a
 /// normal manual operation instead of creating a duplicate.
 export async function transferReceiptToFinance(
+  ownerId: string,
   receiptId: string,
   input: TransferReceiptInput,
 ): Promise<{ expenseId: string }> {
-  const receipt = await prisma.receipt.findUnique({
-    where: { id: receiptId },
+  const receipt = await prisma.receipt.findFirst({
+    where: { id: receiptId, ownerId },
     select: {
       id: true,
       expenseId: true,
@@ -331,14 +345,17 @@ export async function transferReceiptToFinance(
       spentAt: true,
       receivedAt: true,
       subject: true,
-      expense: { select: { id: true, origin: true } },
+      expense: { select: { id: true, origin: true, ownerId: true } },
     },
   });
   if (!receipt) throw new NotFoundError("Чек не найден");
 
-  if (input.categoryId) await ensureCategoryExists(input.categoryId);
+  if (input.categoryId) await ensureCategoryExists(ownerId, input.categoryId);
 
   if (receipt.expenseId && receipt.expense) {
+    if (receipt.expense.ownerId !== ownerId) {
+      throw new NotFoundError("Чек не найден");
+    }
     if (receipt.expense.origin === "MANUAL") {
       throw new ConflictError("Чек уже перенесён в финансы");
     }
@@ -373,14 +390,14 @@ export async function transferReceiptToFinance(
   let aiReason: string | null = null;
 
   if (!categoryId) {
-    const categories = await listCategories();
+    const categories = await listCategories(ownerId);
     const suggestion = suggestCategoryByRules(receipt.merchant, receipt.subject, categories);
     if (suggestion) {
       categoryId = suggestion.category.id;
       categorySource = "FALLBACK";
       aiReason = suggestion.reason;
     } else {
-      categoryId = await getDefaultCategoryId();
+      categoryId = await getDefaultCategoryId(ownerId);
       categorySource = "FALLBACK";
     }
   }
@@ -388,6 +405,7 @@ export async function transferReceiptToFinance(
   const created = await prisma.$transaction(async (tx) => {
     const expense = await tx.expense.create({
       data: {
+        ownerId,
         amount: receipt.total!,
         currency: receipt.currency,
         merchant: receipt.merchant ?? "Покупка по чеку",
@@ -415,10 +433,17 @@ export async function transferReceiptToFinance(
 }
 
 export async function updateReceiptItemGroup(
+  ownerId: string,
   receiptId: string,
   itemId: string,
   foodGroupId: string | null,
 ): Promise<ReceiptItemDTO> {
+  const receipt = await prisma.receipt.findFirst({
+    where: { id: receiptId, ownerId },
+    select: { id: true },
+  });
+  if (!receipt) throw new NotFoundError("Чек не найден");
+
   const item = await prisma.receiptItem.findFirst({
     where: { id: itemId, receiptId },
     select: { id: true },
@@ -426,8 +451,8 @@ export async function updateReceiptItemGroup(
   if (!item) throw new NotFoundError("Позиция чека не найдена");
 
   if (foodGroupId) {
-    const group = await prisma.category.findUnique({
-      where: { id: foodGroupId },
+    const group = await prisma.category.findFirst({
+      where: { id: foodGroupId, ownerId },
       select: { id: true, parentId: true },
     });
     if (!group || !group.parentId) {
@@ -483,6 +508,7 @@ function normalizeProductName(value: string): string {
 }
 
 export async function getReceiptAnalytics(
+  ownerId: string,
   filter: ResolvedDateFilter & { categoryId?: string },
   timeZone: string,
   now = new Date(),
@@ -509,6 +535,7 @@ export async function getReceiptAnalytics(
   const [receipts, historyReceipts] = await Promise.all([
     prisma.receipt.findMany({
       where: {
+        ownerId,
         status: "PARSED",
         total: { not: null },
         ...(dateWhere ?? {}),
@@ -535,6 +562,7 @@ export async function getReceiptAnalytics(
     }),
     prisma.receipt.findMany({
       where: {
+        ownerId,
         status: "PARSED",
         total: { not: null },
         spentAt: { gte: historyFrom, lt: historyTo },
@@ -718,6 +746,9 @@ export async function getReceiptAnalytics(
 
 /// Queues a budget-aware background pass for receipt items that local rules
 /// could not classify. The import itself never waits for the model.
-export function queueReceiptItemClassification(receiptId: string): void {
-  kickReceiptItemClassification(receiptId);
+export function queueReceiptItemClassification(
+  ownerId: string,
+  receiptId: string,
+): void {
+  kickReceiptItemClassification(ownerId, receiptId);
 }

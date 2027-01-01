@@ -4,10 +4,11 @@ import { buildExpenseWhere } from "@/lib/services/expenses";
 import type { SummaryDTO } from "@/types";
 
 export async function getSummary(
+  ownerId: string,
   filter: ResolvedExpenseFilter,
 ): Promise<SummaryDTO> {
-  const expenseWhere = buildExpenseWhere({ ...filter, type: "EXPENSE" });
-  const incomeWhere = buildExpenseWhere({ ...filter, type: "INCOME" });
+  const expenseWhere = buildExpenseWhere(ownerId, { ...filter, type: "EXPENSE" });
+  const incomeWhere = buildExpenseWhere(ownerId, { ...filter, type: "INCOME" });
 
   const [grouped, expenseTotals, incomeTotals] = await Promise.all([
     prisma.expense.groupBy({
@@ -29,7 +30,7 @@ export async function getSummary(
   ]);
 
   const categories = await prisma.category.findMany({
-    where: { parentId: null },
+    where: { ownerId, parentId: null },
     select: { id: true, name: true, color: true, icon: true },
   });
   const categoryMap = new Map(categories.map((category) => [category.id, category]));

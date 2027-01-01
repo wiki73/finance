@@ -66,7 +66,7 @@ async function searchMessageUids(
   return Array.from(uids).sort((a, b) => a - b);
 }
 
-export async function syncReceipts(): Promise<ReceiptSyncStats> {
+export async function syncReceipts(ownerId: string): Promise<ReceiptSyncStats> {
   const startedAt = Date.now();
   const config = getReceiptMailConfig();
 
@@ -165,7 +165,7 @@ export async function syncReceipts(): Promise<ReceiptSyncStats> {
             receivedAt,
           };
 
-          const outcome = await ingestReceiptEmail(email);
+          const outcome = await ingestReceiptEmail(ownerId, email);
           if (outcome.outcome === "imported") stats.imported += 1;
           else if (outcome.outcome === "skipped") stats.skipped += 1;
           else if (outcome.outcome === "pending") stats.pending += 1;

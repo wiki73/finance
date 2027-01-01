@@ -70,8 +70,9 @@ test("finance query is always isolated from receipt-imported expenses", () => {
     "Europe/Moscow",
     new Date("2026-12-10T12:00:00Z"),
   );
-  const where = buildExpenseWhere(filter);
+  const where = buildExpenseWhere("owner-1", filter);
 
+  assert.equal(where.ownerId, "owner-1");
   assert.equal(where.origin, "MANUAL");
   assert.ok(Array.isArray(where.OR));
   assert.equal(where.OR?.length, 2);

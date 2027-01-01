@@ -9,6 +9,7 @@ import { QuickAddForm } from "@/components/quick-add-form";
 import { APP_TIMEZONE } from "@/lib/config";
 import { resolveExpenseFilter, getPresetPeriods } from "@/lib/filters";
 import { formatMoney } from "@/lib/format";
+import { requireOwnerId } from "@/lib/request-owner";
 import { getFinanceAnalytics } from "@/lib/services/analytics";
 import { listCategories, listFoodGroups } from "@/lib/services/categories";
 import { listExpenses } from "@/lib/services/expenses";
@@ -36,6 +37,7 @@ function formatToday(timeZone: string): string {
 }
 
 export default async function FinancePage({ searchParams }: HomePageProps) {
+  const ownerId = await requireOwnerId();
   const rawParams = await searchParams;
   const parsedQuery = expenseQuerySchema.safeParse(
     queryRecordFromSearchParams(rawParams),
@@ -46,11 +48,12 @@ export default async function FinancePage({ searchParams }: HomePageProps) {
   const presetPeriods = getPresetPeriods(APP_TIMEZONE);
 
   const [categories, foodGroups, expenses, summary, analytics] = await Promise.all([
-    listCategories(),
-    listFoodGroups(),
-    listExpenses(filter, 200),
-    getSummary(filter),
+    listCategories(ownerId),
+    listFoodGroups(ownerId),
+    listExpenses(ownerId, filter, 200),
+    getSummary(ownerId, filter),
     getFinanceAnalytics(
+      ownerId,
       {
         ...filter,
         categoryId: undefined,

@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { errorResponse, readJsonBody } from "@/lib/api/handler";
 import { NotFoundError } from "@/lib/errors";
+import { requireOwnerId } from "@/lib/request-owner";
 import { getAiConfig } from "@/lib/ai/config";
 import {
   enqueueAllExpensesForClassification,
@@ -29,11 +30,12 @@ const bodySchema = z
 
 export async function POST(request: Request) {
   try {
+    const ownerId = await requireOwnerId();
     const body = await readJsonBody(request);
     const input = bodySchema.parse(body);
 
     if (input.scope === "expense" && input.expenseId) {
-      const queued = await enqueueExpenseClassification(input.expenseId);
+      const queued = await enqueueExpenseClassification(ownerId, input.expenseId);
       if (!queued) {
         throw new NotFoundError(
           "Расход не найден или уже классифицируется прямо сейчас",
@@ -43,7 +45,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ data: { queued: 1 } }, { status: 202 });
     }
 
-    const queued = await enqueueAllExpensesForClassification();
+    const queued = await enqueueAllExpensesForClassification(ownerId);
     if (!getAiConfig().workerEnabled) runClassificationQueueInBackground();
     return NextResponse.json({ data: { queued } }, { status: 202 });
   } catch (error) {

@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { ReceiptDetailClient } from "@/components/receipt-detail-client";
 import { APP_TIMEZONE } from "@/lib/config";
 import { NotFoundError } from "@/lib/errors";
+import { requireOwnerId } from "@/lib/request-owner";
 import { listCategories, listFoodGroups } from "@/lib/services/categories";
 import { listAttachableExpenses } from "@/lib/services/expenses";
 import { getReceiptDetail } from "@/lib/services/receipts";
@@ -18,20 +19,21 @@ type ReceiptPageProps = {
 };
 
 export default async function ReceiptPage({ params }: ReceiptPageProps) {
+  const ownerId = await requireOwnerId();
   const { id } = await params;
 
   let receipt;
   try {
-    receipt = await getReceiptDetail(id);
+    receipt = await getReceiptDetail(ownerId, id);
   } catch (error) {
     if (error instanceof NotFoundError) notFound();
     throw error;
   }
 
   const [foodGroups, financeCategories, attachableExpenses] = await Promise.all([
-    listFoodGroups(),
-    listCategories(),
-    listAttachableExpenses(50),
+    listFoodGroups(ownerId),
+    listCategories(ownerId),
+    listAttachableExpenses(ownerId, 50),
   ]);
 
   return (

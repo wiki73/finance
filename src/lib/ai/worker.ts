@@ -40,22 +40,22 @@ async function recoverStaleJobs(): Promise<void> {
   }
 }
 
-async function loadCategories() {
+async function loadCategories(ownerId: string) {
   const [categories, foodCategory] = await Promise.all([
     prisma.category.findMany({
-      where: { parentId: null },
+      where: { ownerId, parentId: null },
       orderBy: { createdAt: "asc" },
       select: { id: true, name: true },
     }),
     prisma.category.findUnique({
-      where: { name: FOOD_CATEGORY_NAME },
+      where: { ownerId_name: { ownerId, name: FOOD_CATEGORY_NAME } },
       select: { id: true },
     }),
   ]);
 
   const foodGroups = foodCategory
     ? await prisma.category.findMany({
-        where: { parentId: foodCategory.id },
+        where: { ownerId, parentId: foodCategory.id },
         orderBy: { createdAt: "asc" },
         select: { id: true, name: true },
       })
@@ -65,6 +65,7 @@ async function loadCategories() {
 }
 
 async function markJobFailed(
+  ownerId: string,
   expenseId: string,
   message: string,
   options: { retry: boolean; attempts: number; categorySource: string },
@@ -73,8 +74,8 @@ async function markJobFailed(
   const shouldRetry = options.retry && options.attempts < maxAttempts;
 
   if (!shouldRetry) {
-    await prisma.expense.update({
-      where: { id: expenseId },
+    await prisma.expense.updateMany({
+      where: { id: expenseId, ownerId },
       data: {
         aiStatus: "FAILED",
         aiLockedAt: null,
@@ -92,8 +93,8 @@ async function markJobFailed(
     30_000 * 2 ** Math.max(0, options.attempts - 1),
     30 * 60_000,
   );
-  await prisma.expense.update({
-    where: { id: expenseId },
+  await prisma.expense.updateMany({
+    where: { id: expenseId, ownerId },
     data: {
       aiStatus: "PENDING",
       aiLockedAt: null,
@@ -127,9 +128,9 @@ function buildExpenseCacheKey(
     .digest("hex");
 }
 
-async function classifyOne(expenseId: string): Promise<void> {
-  const expense = await prisma.expense.findUnique({
-    where: { id: expenseId },
+async function classifyOne(ownerId: string, expenseId: string): Promise<void> {
+  const expense = await prisma.expense.findFirst({
+    where: { id: expenseId, ownerId },
     select: {
       id: true,
       amount: true,
@@ -151,15 +152,15 @@ async function classifyOne(expenseId: string): Promise<void> {
   // Receipts are a separate domain; the finance classifier never reads or
   // mutates receipt items.
   const items: ClassificationInput["items"] = [];
-  const { categories, foodGroups } = await loadCategories();
+  const { categories, foodGroups } = await loadCategories(ownerId);
   const mayChangeCategory =
     expense.categorySource !== "USER" &&
     expense.type === "EXPENSE" &&
     expense.origin === "MANUAL";
 
   if (!mayChangeCategory) {
-    await prisma.expense.update({
-      where: { id: expense.id },
+    await prisma.expense.updateMany({
+      where: { id: expense.id, ownerId },
       data: {
         aiStatus: "DONE",
         aiLockedAt: null,
@@ -178,8 +179,8 @@ async function classifyOne(expenseId: string): Promise<void> {
     categories,
   );
   if (ruleSuggestion) {
-    await prisma.expense.update({
-      where: { id: expense.id },
+    await prisma.expense.updateMany({
+      where: { id: expense.id, ownerId },
       data: {
         categoryId: ruleSuggestion.category.id,
         categorySource: "FALLBACK",
@@ -196,14 +197,14 @@ async function classifyOne(expenseId: string): Promise<void> {
 
   const cacheKey = buildExpenseCacheKey(expense.merchant, expense.note, categories);
   const cached = await prisma.aiClassificationCache.findUnique({
-    where: { cacheKey },
+    where: { ownerId_cacheKey: { ownerId, cacheKey } },
     select: { categoryId: true, confidence: true },
   });
   if (cached?.categoryId) {
     const cachedCategory = categories.find((category) => category.id === cached.categoryId);
     if (cachedCategory) {
-      await prisma.expense.update({
-        where: { id: expense.id },
+      await prisma.expense.updateMany({
+        where: { id: expense.id, ownerId },
         data: {
           categoryId: cachedCategory.id,
           categorySource: "AI",
@@ -257,7 +258,7 @@ async function classifyOne(expenseId: string): Promise<void> {
   await prisma.$transaction(async (tx) => {
     if (applyCategory) {
       await tx.expense.updateMany({
-        where: { id: expense.id, categorySource: { not: "USER" } },
+        where: { id: expense.id, ownerId, categorySource: { not: "USER" } },
         data: {
           categoryId: finalCategoryId,
           categorySource: result.source === "ai" ? "AI" : "FALLBACK",
@@ -265,19 +266,20 @@ async function classifyOne(expenseId: string): Promise<void> {
       });
     } else if (expense.categorySource !== "USER") {
       await tx.expense.updateMany({
-        where: { id: expense.id, categorySource: { not: "USER" } },
+        where: { id: expense.id, ownerId, categorySource: { not: "USER" } },
         data: { categorySource: "FALLBACK" },
       });
     }
 
     if (result.source === "ai" && applyCategory && result.categoryId) {
       await tx.aiClassificationCache.upsert({
-        where: { cacheKey },
+        where: { ownerId_cacheKey: { ownerId, cacheKey } },
         update: {
           categoryId: result.categoryId,
           confidence: result.confidence,
         },
         create: {
+          ownerId,
           kind: "expense_category",
           cacheKey,
           categoryId: result.categoryId,
@@ -296,8 +298,8 @@ async function classifyOne(expenseId: string): Promise<void> {
         30_000 * 2 ** Math.max(0, expense.aiAttempts - 1),
         30 * 60_000,
       );
-      await tx.expense.update({
-        where: { id: expense.id },
+      await tx.expense.updateMany({
+        where: { id: expense.id, ownerId },
         data: {
           aiStatus: "PENDING",
           aiLockedAt: null,
@@ -308,8 +310,8 @@ async function classifyOne(expenseId: string): Promise<void> {
         },
       });
     } else {
-      await tx.expense.update({
-        where: { id: expense.id },
+      await tx.expense.updateMany({
+        where: { id: expense.id, ownerId },
         data: {
           aiStatus: outcome.aiError ? "FAILED" : "DONE",
           aiLockedAt: null,
@@ -361,12 +363,17 @@ export async function processDueClassifications(limit?: number): Promise<number>
           aiRunAt: { lte: new Date() },
         },
         orderBy: { aiRunAt: "asc" },
-        select: { id: true, categorySource: true, aiAttempts: true },
+        select: {
+          id: true,
+          ownerId: true,
+          categorySource: true,
+          aiAttempts: true,
+        },
       });
       if (!due) break;
 
       const claimed = await prisma.expense.updateMany({
-        where: { id: due.id, aiStatus: "PENDING" },
+        where: { id: due.id, ownerId: due.ownerId, aiStatus: "PENDING" },
         data: {
           aiStatus: "PROCESSING",
           aiLockedAt: new Date(),
@@ -377,12 +384,12 @@ export async function processDueClassifications(limit?: number): Promise<number>
 
       processed += 1;
       try {
-        await classifyOne(due.id);
+        await classifyOne(due.ownerId, due.id);
       } catch (error) {
         const message =
           (error as Error)?.message ?? "Неизвестная ошибка классификации";
         console.error("[ai] classification crashed", { expenseId: due.id, error });
-        await markJobFailed(due.id, message, {
+        await markJobFailed(due.ownerId, due.id, message, {
           retry: true,
           attempts: due.aiAttempts + 1,
           categorySource: due.categorySource,
@@ -397,10 +404,16 @@ export async function processDueClassifications(limit?: number): Promise<number>
 }
 
 export async function enqueueExpenseClassification(
+  ownerId: string,
   expenseId: string,
 ): Promise<boolean> {
   const result = await prisma.expense.updateMany({
-    where: { id: expenseId, origin: "MANUAL", aiStatus: { not: "PROCESSING" } },
+    where: {
+      id: expenseId,
+      ownerId,
+      origin: "MANUAL",
+      aiStatus: { not: "PROCESSING" },
+    },
     data: {
       aiStatus: "PENDING",
       aiRunAt: new Date(),
@@ -416,9 +429,16 @@ export async function enqueueExpenseClassification(
 
 /// Queues every expense again. The worker still refuses to overwrite categories
 /// explicitly chosen by the user, so this is also safe as a global recalculation.
-export async function enqueueAllExpensesForClassification(): Promise<number> {
+export async function enqueueAllExpensesForClassification(
+  ownerId: string,
+): Promise<number> {
   const result = await prisma.expense.updateMany({
-    where: { origin: "MANUAL", type: "EXPENSE", aiStatus: { not: "PROCESSING" } },
+    where: {
+      ownerId,
+      origin: "MANUAL",
+      type: "EXPENSE",
+      aiStatus: { not: "PROCESSING" },
+    },
     data: {
       aiStatus: "PENDING",
       aiRunAt: new Date(),

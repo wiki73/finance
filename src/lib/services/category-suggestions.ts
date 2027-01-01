@@ -10,6 +10,7 @@ export type CategorySuggestionDTO = {
 
 /// Deterministic suggestion endpoint: keyword rules only, no model calls.
 export async function suggestCategoryForText(
+  ownerId: string,
   merchant: string | null | undefined,
   note: string | null | undefined,
 ): Promise<CategorySuggestionDTO | null> {
@@ -17,7 +18,7 @@ export async function suggestCategoryForText(
   const trimmedNote = note?.trim() ?? "";
   if (!trimmedMerchant && !trimmedNote) return null;
 
-  const categories = await listCategories();
+  const categories = await listCategories(ownerId);
   const match = suggestCategoryByRules(trimmedMerchant, trimmedNote, categories);
   if (!match) return null;
 

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { errorResponse, readJsonBody } from "@/lib/api/handler";
+import { requireOwnerId } from "@/lib/request-owner";
 import { deleteCategory, updateCategory } from "@/lib/services/categories";
 import { updateCategorySchema } from "@/lib/validations/category";
 
@@ -10,10 +11,11 @@ type RouteContext = { params: Promise<{ id: string }> };
 
 export async function PATCH(request: Request, context: RouteContext) {
   try {
+    const ownerId = await requireOwnerId();
     const { id } = await context.params;
     const body = await readJsonBody(request);
     const input = updateCategorySchema.parse(body);
-    const data = await updateCategory(id, input);
+    const data = await updateCategory(ownerId, id, input);
     return NextResponse.json({ data });
   } catch (error) {
     return errorResponse(error);
@@ -22,8 +24,9 @@ export async function PATCH(request: Request, context: RouteContext) {
 
 export async function DELETE(_request: Request, context: RouteContext) {
   try {
+    const ownerId = await requireOwnerId();
     const { id } = await context.params;
-    const data = await deleteCategory(id);
+    const data = await deleteCategory(ownerId, id);
     return NextResponse.json({ data });
   } catch (error) {
     return errorResponse(error);

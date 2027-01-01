@@ -49,9 +49,9 @@ function toCategoryDTO(
 
 /// General (root) categories. Food product groups are intentionally excluded:
 /// they are used for receipt analytics, not for assigning a finance operation.
-export async function listCategories(): Promise<CategoryDTO[]> {
+export async function listCategories(ownerId: string): Promise<CategoryDTO[]> {
   const categories = await prisma.category.findMany({
-    where: { parentId: null },
+    where: { ownerId, parentId: null },
     orderBy: [{ createdAt: "asc" }, { name: "asc" }],
     select: {
       ...categorySelect,
@@ -67,15 +67,15 @@ export async function listCategories(): Promise<CategoryDTO[]> {
   );
 }
 
-export async function listFoodGroups(): Promise<CategoryDTO[]> {
+export async function listFoodGroups(ownerId: string): Promise<CategoryDTO[]> {
   const food = await prisma.category.findUnique({
-    where: { name: FOOD_CATEGORY_NAME },
+    where: { ownerId_name: { ownerId, name: FOOD_CATEGORY_NAME } },
     select: { id: true },
   });
   if (!food) return [];
 
   const groups = await prisma.category.findMany({
-    where: { parentId: food.id },
+    where: { ownerId, parentId: food.id },
     orderBy: [{ createdAt: "asc" }, { name: "asc" }],
     select: {
       ...categorySelect,
@@ -91,19 +91,26 @@ export async function listFoodGroups(): Promise<CategoryDTO[]> {
   );
 }
 
-export async function getCategoryById(id: string): Promise<CategoryDTO> {
-  const category = await prisma.category.findUnique({
-    where: { id },
+export async function getCategoryById(
+  ownerId: string,
+  id: string,
+): Promise<CategoryDTO> {
+  const category = await prisma.category.findFirst({
+    where: { id, ownerId },
     select: categorySelect,
   });
   if (!category) throw new NotFoundError("Категория не найдена");
   return toCategoryDTO(category);
 }
 
-export async function createCategory(input: CreateCategoryInput): Promise<CategoryDTO> {
+export async function createCategory(
+  ownerId: string,
+  input: CreateCategoryInput,
+): Promise<CategoryDTO> {
   try {
     const category = await prisma.category.create({
       data: {
+        ownerId,
         name: input.name,
         color: input.color,
         icon: input.icon,
@@ -120,11 +127,12 @@ export async function createCategory(input: CreateCategoryInput): Promise<Catego
 }
 
 export async function updateCategory(
+  ownerId: string,
   id: string,
   input: UpdateCategoryInput,
 ): Promise<CategoryDTO> {
-  const existing = await prisma.category.findUnique({
-    where: { id },
+  const existing = await prisma.category.findFirst({
+    where: { id, ownerId },
     select: categorySelect,
   });
   if (!existing) throw new NotFoundError("Категория не найдена");
@@ -161,10 +169,11 @@ export async function updateCategory(
 }
 
 export async function deleteCategory(
+  ownerId: string,
   id: string,
 ): Promise<{ reassignedExpenses: number; affectedFoodItems: number }> {
-  const existing = await prisma.category.findUnique({
-    where: { id },
+  const existing = await prisma.category.findFirst({
+    where: { id, ownerId },
     select: {
       id: true,
       name: true,
@@ -187,14 +196,14 @@ export async function deleteCategory(
     };
   }
 
-  const fallbackId = await getDefaultCategoryId();
+  const fallbackId = await getDefaultCategoryId(ownerId);
   if (fallbackId === id) {
     throw new ConflictError("Нельзя удалить резервную категорию «Разное»");
   }
 
   const [expensesUpdate] = await prisma.$transaction([
     prisma.expense.updateMany({
-      where: { categoryId: id },
+      where: { ownerId, categoryId: id },
       data: { categoryId: fallbackId, categorySource: "USER" },
     }),
     prisma.category.delete({ where: { id } }),
@@ -206,9 +215,12 @@ export async function deleteCategory(
   };
 }
 
-export async function ensureCategoryExists(categoryId: string): Promise<void> {
-  const category = await prisma.category.findUnique({
-    where: { id: categoryId },
+export async function ensureCategoryExists(
+  ownerId: string,
+  categoryId: string,
+): Promise<void> {
+  const category = await prisma.category.findFirst({
+    where: { id: categoryId, ownerId },
     select: { id: true, parentId: true },
   });
 
@@ -220,17 +232,22 @@ export async function ensureCategoryExists(categoryId: string): Promise<void> {
 
 /// Returns the fallback category id, creating «Разное» if an older database
 /// somehow lost it. Used when the caller does not pass a category.
-export async function getDefaultCategoryId(): Promise<string> {
+export async function getDefaultCategoryId(ownerId: string): Promise<string> {
   const existing = await prisma.category.findUnique({
-    where: { name: DEFAULT_CATEGORY_NAME },
+    where: { ownerId_name: { ownerId, name: DEFAULT_CATEGORY_NAME } },
     select: { id: true },
   });
   if (existing) return existing.id;
 
   const created = await prisma.category.upsert({
-    where: { name: DEFAULT_CATEGORY_NAME },
+    where: { ownerId_name: { ownerId, name: DEFAULT_CATEGORY_NAME } },
     update: {},
-    create: { name: DEFAULT_CATEGORY_NAME, color: "#7A837C", icon: "✨" },
+    create: {
+      ownerId,
+      name: DEFAULT_CATEGORY_NAME,
+      color: "#7A837C",
+      icon: "✨",
+    },
     select: { id: true },
   });
   return created.id;
@@ -238,24 +255,31 @@ export async function getDefaultCategoryId(): Promise<string> {
 
 /// Ensures the root «Еда» category and its product groups exist. Seed normally
 /// creates them, but the receipt classifier calls this defensively.
-export async function ensureFoodTaxonomy(): Promise<{
+export async function ensureFoodTaxonomy(ownerId: string): Promise<{
   foodCategoryId: string;
   foodGroups: CategoryDTO[];
 }> {
   const food = await prisma.category.upsert({
-    where: { name: FOOD_CATEGORY_NAME },
+    where: { ownerId_name: { ownerId, name: FOOD_CATEGORY_NAME } },
     update: { parentId: null },
-    create: { name: FOOD_CATEGORY_NAME, ...FOOD_CATEGORY_APPEARANCE },
+    create: {
+      ownerId,
+      name: FOOD_CATEGORY_NAME,
+      ...FOOD_CATEGORY_APPEARANCE,
+    },
     select: { id: true },
   });
 
   for (const group of FOOD_GROUP_DEFINITIONS) {
     await prisma.category.upsert({
-      where: { name: group.name },
+      where: { ownerId_name: { ownerId, name: group.name } },
       update: { parentId: food.id, color: group.color, icon: group.icon },
-      create: { ...group, parentId: food.id },
+      create: { ownerId, ...group, parentId: food.id },
     });
   }
 
-  return { foodCategoryId: food.id, foodGroups: await listFoodGroups() };
+  return {
+    foodCategoryId: food.id,
+    foodGroups: await listFoodGroups(ownerId),
+  };
 }

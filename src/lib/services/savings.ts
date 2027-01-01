@@ -56,27 +56,36 @@ function toAccountDTO(account: AccountWithSnapshots): SavingsAccountDTO {
   };
 }
 
-export async function listSavingsAccounts(): Promise<SavingsAccountDTO[]> {
+export async function listSavingsAccounts(
+  ownerId: string,
+): Promise<SavingsAccountDTO[]> {
   const accounts = await prisma.savingsAccount.findMany({
+    where: { ownerId },
     orderBy: [{ createdAt: "asc" }, { name: "asc" }],
     include: accountInclude,
   });
   return accounts.map(toAccountDTO);
 }
 
-export async function getSavingsAccount(id: string): Promise<SavingsAccountDTO> {
-  const account = await prisma.savingsAccount.findUnique({
-    where: { id },
+export async function getSavingsAccount(
+  ownerId: string,
+  id: string,
+): Promise<SavingsAccountDTO> {
+  const account = await prisma.savingsAccount.findFirst({
+    where: { id, ownerId },
     include: accountInclude,
   });
   if (!account) throw new NotFoundError("Счёт не найден");
   return toAccountDTO(account);
 }
 
-export async function getSavingsSummary(): Promise<SavingsSummaryDTO> {
+export async function getSavingsSummary(
+  ownerId: string,
+): Promise<SavingsSummaryDTO> {
   const [accounts, snapshots] = await Promise.all([
-    listSavingsAccounts(),
+    listSavingsAccounts(ownerId),
     prisma.savingsSnapshot.findMany({
+      where: { account: { ownerId } },
       orderBy: [{ recordedAt: "asc" }, { id: "asc" }],
       select: { accountId: true, amount: true, recordedAt: true },
     }),
@@ -123,11 +132,13 @@ export async function getSavingsSummary(): Promise<SavingsSummaryDTO> {
 }
 
 export async function createSavingsAccount(
+  ownerId: string,
   input: CreateSavingsAccountInput,
 ): Promise<SavingsAccountDTO> {
   const account = await prisma.$transaction(async (tx) => {
     const created = await tx.savingsAccount.create({
       data: {
+        ownerId,
         name: input.name,
         amount: input.amount,
         currency: input.currency,
@@ -154,11 +165,12 @@ export async function createSavingsAccount(
 }
 
 export async function updateSavingsAccount(
+  ownerId: string,
   id: string,
   input: UpdateSavingsAccountInput,
 ): Promise<SavingsAccountDTO> {
-  const existing = await prisma.savingsAccount.findUnique({
-    where: { id },
+  const existing = await prisma.savingsAccount.findFirst({
+    where: { id, ownerId },
     select: { id: true, amount: true },
   });
   if (!existing) throw new NotFoundError("Счёт не найден");
@@ -195,13 +207,12 @@ export async function updateSavingsAccount(
   return toAccountDTO(account);
 }
 
-export async function deleteSavingsAccount(id: string): Promise<void> {
-  try {
-    await prisma.savingsAccount.delete({ where: { id } });
-  } catch (error) {
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
-      throw new NotFoundError("Счёт не найден");
-    }
-    throw error;
-  }
+export async function deleteSavingsAccount(
+  ownerId: string,
+  id: string,
+): Promise<void> {
+  const result = await prisma.savingsAccount.deleteMany({
+    where: { id, ownerId },
+  });
+  if (result.count === 0) throw new NotFoundError("Счёт не найден");
 }

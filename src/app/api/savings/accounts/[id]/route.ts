@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { errorResponse, readJsonBody } from "@/lib/api/handler";
+import { requireOwnerId } from "@/lib/request-owner";
 import {
   deleteSavingsAccount,
   getSavingsAccount,
@@ -14,8 +15,9 @@ type RouteContext = { params: Promise<{ id: string }> };
 
 export async function GET(_request: Request, context: RouteContext) {
   try {
+    const ownerId = await requireOwnerId();
     const { id } = await context.params;
-    const data = await getSavingsAccount(id);
+    const data = await getSavingsAccount(ownerId, id);
     return NextResponse.json({ data });
   } catch (error) {
     return errorResponse(error);
@@ -24,10 +26,11 @@ export async function GET(_request: Request, context: RouteContext) {
 
 export async function PATCH(request: Request, context: RouteContext) {
   try {
+    const ownerId = await requireOwnerId();
     const { id } = await context.params;
     const body = await readJsonBody(request);
     const input = updateSavingsAccountSchema.parse(body);
-    const data = await updateSavingsAccount(id, input);
+    const data = await updateSavingsAccount(ownerId, id, input);
     return NextResponse.json({ data });
   } catch (error) {
     return errorResponse(error);
@@ -36,8 +39,9 @@ export async function PATCH(request: Request, context: RouteContext) {
 
 export async function DELETE(_request: Request, context: RouteContext) {
   try {
+    const ownerId = await requireOwnerId();
     const { id } = await context.params;
-    await deleteSavingsAccount(id);
+    await deleteSavingsAccount(ownerId, id);
     return new NextResponse(null, { status: 204 });
   } catch (error) {
     return errorResponse(error);

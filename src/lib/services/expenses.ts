@@ -107,6 +107,7 @@ type ReceiptSummarySource = ExpenseWithRelations["receipts"][number];
 type ReceiptDetailSource = ExpenseWithReceiptDetail["receipts"][number];
 
 export function buildExpenseWhere(
+  ownerId: string,
   filter: ResolvedExpenseFilter,
 ): Prisma.ExpenseWhereInput {
   const spentAt: Prisma.DateTimeFilter = {};
@@ -116,6 +117,7 @@ export function buildExpenseWhere(
   const query = filter.q?.trim();
 
   return {
+    ownerId,
     // Strict isolation: imported receipts never enter finance analytics.
     origin: "MANUAL",
     ...(filter.type ? { type: filter.type } : {}),
@@ -227,11 +229,12 @@ function toExpenseDetailDTO(expense: ExpenseWithReceiptDetail): ExpenseDetailDTO
 }
 
 export async function listExpenses(
+  ownerId: string,
   filter: ResolvedExpenseFilter,
   limit = 200,
 ): Promise<ExpenseDTO[]> {
   const expenses = await prisma.expense.findMany({
-    where: buildExpenseWhere(filter),
+    where: buildExpenseWhere(ownerId, filter),
     include: expenseInclude,
     orderBy: [{ spentAt: "desc" }, { createdAt: "desc" }],
     take: limit,
@@ -240,9 +243,12 @@ export async function listExpenses(
   return expenses.map(toExpenseDTO);
 }
 
-export async function getExpenseById(id: string): Promise<ExpenseDetailDTO> {
-  const expense = await prisma.expense.findUnique({
-    where: { id },
+export async function getExpenseById(
+  ownerId: string,
+  id: string,
+): Promise<ExpenseDetailDTO> {
+  const expense = await prisma.expense.findFirst({
+    where: { id, ownerId },
     include: expenseDetailInclude,
   });
 
@@ -251,10 +257,11 @@ export async function getExpenseById(id: string): Promise<ExpenseDetailDTO> {
 }
 
 export async function listAttachableExpenses(
+  ownerId: string,
   limit = 50,
 ): Promise<AttachableExpenseDTO[]> {
   const expenses = await prisma.expense.findMany({
-    where: { origin: "MANUAL", receipts: { none: {} } },
+    where: { ownerId, origin: "MANUAL", receipts: { none: {} } },
     orderBy: [{ spentAt: "desc" }, { createdAt: "desc" }],
     take: limit,
     select: {
@@ -273,7 +280,10 @@ export async function listAttachableExpenses(
   }));
 }
 
-export async function createExpense(input: CreateExpenseInput): Promise<ExpenseDTO> {
+export async function createExpense(
+  ownerId: string,
+  input: CreateExpenseInput,
+): Promise<ExpenseDTO> {
   const hasExplicitCategory = Boolean(input.categoryId);
   let categoryId: string;
   let categorySource: "USER" | "PENDING" | "FALLBACK" = "USER";
@@ -283,9 +293,9 @@ export async function createExpense(input: CreateExpenseInput): Promise<ExpenseD
 
   if (hasExplicitCategory) {
     categoryId = input.categoryId!;
-    await ensureCategoryExists(categoryId);
+    await ensureCategoryExists(ownerId, categoryId);
   } else if (input.type === "EXPENSE") {
-    const categories = await listCategories();
+    const categories = await listCategories(ownerId);
     const suggestion = suggestCategoryByRules(
       input.merchant,
       input.note,
@@ -300,12 +310,12 @@ export async function createExpense(input: CreateExpenseInput): Promise<ExpenseD
       aiReason = suggestion.reason;
       aiConfidence = suggestion.confidence;
     } else {
-      categoryId = await getDefaultCategoryId();
+      categoryId = await getDefaultCategoryId(ownerId);
       categorySource = "PENDING";
       aiStatus = "PENDING";
     }
   } else {
-    categoryId = await getDefaultCategoryId();
+    categoryId = await getDefaultCategoryId(ownerId);
     categorySource = "FALLBACK";
     aiStatus = "DONE";
     aiReason = "Для дохода выбрана категория по умолчанию";
@@ -313,6 +323,7 @@ export async function createExpense(input: CreateExpenseInput): Promise<ExpenseD
 
   const expense = await prisma.expense.create({
     data: {
+      ownerId,
       amount: input.amount,
       currency: input.currency,
       merchant: input.merchant ?? null,
@@ -336,11 +347,12 @@ export async function createExpense(input: CreateExpenseInput): Promise<ExpenseD
 }
 
 export async function updateExpense(
+  ownerId: string,
   id: string,
   input: UpdateExpenseInput,
 ): Promise<ExpenseDTO> {
-  const existing = await prisma.expense.findUnique({
-    where: { id },
+  const existing = await prisma.expense.findFirst({
+    where: { id, ownerId },
     select: {
       id: true,
       merchant: true,
@@ -356,7 +368,7 @@ export async function updateExpense(
   if (existing.origin !== "MANUAL") {
     throw new NotFoundError("Операция не найдена");
   }
-  if (input.categoryId) await ensureCategoryExists(input.categoryId);
+  if (input.categoryId) await ensureCategoryExists(ownerId, input.categoryId);
 
   const data: Prisma.ExpenseUpdateInput = {};
   if (input.amount !== undefined) data.amount = input.amount;
@@ -414,15 +426,12 @@ export async function updateExpense(
   }
 }
 
-export async function deleteExpense(id: string): Promise<void> {
-  try {
-    // Receipts are independent: ON DELETE SET NULL keeps the receipt and its
-    // items intact, and its status is not changed back to PENDING.
-    await prisma.expense.delete({ where: { id } });
-  } catch (error) {
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
-      throw new NotFoundError("Операция не найдена");
-    }
-    throw error;
-  }
+export async function deleteExpense(
+  ownerId: string,
+  id: string,
+): Promise<void> {
+  // Receipts are independent: ON DELETE SET NULL keeps the receipt and its
+  // items intact, and its status is not changed back to PENDING.
+  const result = await prisma.expense.deleteMany({ where: { id, ownerId } });
+  if (result.count === 0) throw new NotFoundError("Операция не найдена");
 }

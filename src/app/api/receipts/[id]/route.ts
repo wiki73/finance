@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { errorResponse, readJsonBody } from "@/lib/api/handler";
+import { requireOwnerId } from "@/lib/request-owner";
 import {
   attachReceiptToExpense,
   getReceiptDetail,
@@ -13,8 +14,9 @@ type RouteContext = { params: Promise<{ id: string }> };
 
 export async function GET(_request: Request, context: RouteContext) {
   try {
+    const ownerId = await requireOwnerId();
     const { id } = await context.params;
-    const data = await getReceiptDetail(id);
+    const data = await getReceiptDetail(ownerId, id);
     return NextResponse.json({ data });
   } catch (error) {
     return errorResponse(error);
@@ -23,10 +25,11 @@ export async function GET(_request: Request, context: RouteContext) {
 
 export async function PATCH(request: Request, context: RouteContext) {
   try {
+    const ownerId = await requireOwnerId();
     const { id } = await context.params;
     const body = await readJsonBody(request);
     const input = attachReceiptSchema.parse(body);
-    const data = await attachReceiptToExpense(id, input.expenseId);
+    const data = await attachReceiptToExpense(ownerId, id, input.expenseId);
     return NextResponse.json({ data });
   } catch (error) {
     return errorResponse(error);

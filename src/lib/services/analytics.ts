@@ -34,12 +34,14 @@ const categorySelect = {
 } satisfies Prisma.CategorySelect;
 
 async function sumBetween(
+  ownerId: string,
   type: "EXPENSE" | "INCOME",
   from: Date,
   toExclusive: Date,
 ): Promise<number> {
   const result = await prisma.expense.aggregate({
     where: {
+      ownerId,
       origin: "MANUAL",
       type,
       spentAt: { gte: from, lt: toExclusive },
@@ -77,6 +79,7 @@ function totalsFromTransactions(
 }
 
 export async function getFinanceAnalytics(
+  ownerId: string,
   filter: ResolvedExpenseFilter,
   timeZone: string,
   now = new Date(),
@@ -99,6 +102,7 @@ export async function getFinanceAnalytics(
   const historyFrom = startOfZonedDay(historyStart, timeZone);
 
   const monthlyWhere: Prisma.ExpenseWhereInput = {
+    ownerId,
     origin: "MANUAL",
     spentAt: { gte: historyFrom, lt: currentMonthTo },
     ...(filter.type ? { type: filter.type } : {}),
@@ -115,14 +119,14 @@ export async function getFinanceAnalytics(
     selectedTransactions,
     historyTransactions,
   ] = await Promise.all([
-    sumBetween("EXPENSE", todayFrom, todayTo),
-    sumBetween("EXPENSE", weekFrom, weekTo),
-    sumBetween("EXPENSE", currentMonthFrom, currentMonthTo),
-    sumBetween("INCOME", currentMonthFrom, currentMonthTo),
-    sumBetween("EXPENSE", previousMonthFrom, previousMonthTo),
-    sumBetween("INCOME", previousMonthFrom, previousMonthTo),
+    sumBetween(ownerId, "EXPENSE", todayFrom, todayTo),
+    sumBetween(ownerId, "EXPENSE", weekFrom, weekTo),
+    sumBetween(ownerId, "EXPENSE", currentMonthFrom, currentMonthTo),
+    sumBetween(ownerId, "INCOME", currentMonthFrom, currentMonthTo),
+    sumBetween(ownerId, "EXPENSE", previousMonthFrom, previousMonthTo),
+    sumBetween(ownerId, "INCOME", previousMonthFrom, previousMonthTo),
     prisma.expense.findMany({
-      where: buildExpenseWhere(filter),
+      where: buildExpenseWhere(ownerId, filter),
       orderBy: [{ spentAt: "desc" }, { createdAt: "desc" }],
       select: {
         id: true,

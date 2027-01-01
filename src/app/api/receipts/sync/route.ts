@@ -3,7 +3,9 @@ import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 
 import { errorResponse } from "@/lib/api/handler";
+import { syncOwnerId } from "@/lib/owners";
 import { syncReceipts } from "@/lib/receipts/sync";
+import { ensureOwnerSetup } from "@/lib/services/owner-setup";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -47,7 +49,9 @@ export async function POST(request: Request) {
       );
     }
 
-    const stats = await syncReceipts();
+    const ownerId = syncOwnerId();
+    await ensureOwnerSetup(ownerId);
+    const stats = await syncReceipts(ownerId);
     return NextResponse.json({ data: stats });
   } catch (error) {
     return errorResponse(error);

@@ -16,6 +16,16 @@
 - Перенос суммы чека в финансы — только отдельное явное действие «Перенести в финансы» в карточке чека.
 - Старые автосозданные расходы из чеков не удалены: миграция помечает их `origin = RECEIPT_IMPORTED` и скрывает из финансов. При явном переносе такого чека существующая запись превращается в обычную операцию без дублирования.
 
+## Аккаунты
+
+На сервере данные разделены по SSO-пользователю: категории, операции, чеки и
+счета принадлежат владельцу `ownerId` из заголовка `X-Auth-User`, который
+выставляет Caddy после проверки сессии. Новый пользователь при первом входе
+получает собственный набор базовых категорий и видит только свои данные.
+Существующие данные после миграции принадлежат `FINANCE_DEFAULT_OWNER_ID`.
+Gmail-импорт настроен на один ящик: чеки импортируются владельцу
+`FINANCE_SYNC_OWNER_ID`, и запускать синхронизацию может только он.
+
 ## Быстрый старт в Docker
 
 ```bash
@@ -61,6 +71,8 @@ npm run dev
 | `DATABASE_URL` | Строка подключения Prisma | `postgresql://expenses:expenses@localhost:5432/expenses?schema=public` |
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | Параметры PostgreSQL для Compose | `expenses` |
 | `APP_TIMEZONE` | Часовой пояс границ дней, месяцев и вывода дат | `Europe/Moscow` |
+| `FINANCE_DEFAULT_OWNER_ID` | SSO user id владельца существующих данных и сида; без SSO локально — `local` | — |
+| `FINANCE_SYNC_OWNER_ID` | SSO user id владельца Gmail-ящика для импорта чеков | `FINANCE_DEFAULT_OWNER_ID` |
 | `IMAP_HOST`, `IMAP_PORT`, `IMAP_USER`, `IMAP_PASS`, `IMAP_MAILBOX` | Gmail IMAP для чеков | `imap.gmail.com`, `993`, `INBOX` |
 | `RECEIPT_SENDERS` | Разрешённые отправители ОФД через запятую | `ofdreceipt@beeline.ru` |
 | `RECEIPT_ALLOWED_MERCHANTS` | Магазины, чеки которых импортируются | `Пятёрочка` |

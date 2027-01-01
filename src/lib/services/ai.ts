@@ -3,29 +3,31 @@ import { FOOD_CATEGORY_NAME } from "@/lib/categories/constants";
 import { prisma } from "@/lib/prisma";
 import type { AiOverviewDTO, AiStatus } from "@/types";
 
-export async function getAiOverview(): Promise<AiOverviewDTO> {
+export async function getAiOverview(ownerId: string): Promise<AiOverviewDTO> {
   const [grouped, classifiedByAi, foodCategory, pendingFoodItems, lastFailure] =
     await Promise.all([
       prisma.expense.groupBy({
         by: ["aiStatus"],
-        where: { origin: "MANUAL" },
+        where: { ownerId, origin: "MANUAL" },
         _count: { _all: true },
       }),
       prisma.expense.count({
-        where: { origin: "MANUAL", categorySource: "AI" },
+        where: { ownerId, origin: "MANUAL", categorySource: "AI" },
       }),
       prisma.category.findUnique({
-        where: { name: FOOD_CATEGORY_NAME },
+        where: { ownerId_name: { ownerId, name: FOOD_CATEGORY_NAME } },
         select: { _count: { select: { children: true } } },
       }),
       prisma.receiptItem.count({
         where: {
+          receipt: { ownerId },
           foodGroupId: null,
           foodGroupSource: { not: "USER" },
         },
       }),
       prisma.expense.findFirst({
         where: {
+          ownerId,
           origin: "MANUAL",
           aiStatus: "FAILED",
           aiLastError: { not: null },

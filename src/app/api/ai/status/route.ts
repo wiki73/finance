@@ -1,13 +1,15 @@
 import { NextResponse } from "next/server";
 
 import { errorResponse } from "@/lib/api/handler";
+import { requireOwnerId } from "@/lib/request-owner";
 import { getAiOverview } from "@/lib/services/ai";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
-    const data = await getAiOverview();
+    const ownerId = await requireOwnerId();
+    const data = await getAiOverview(ownerId);
     return NextResponse.json({ data });
   } catch (error) {
     return errorResponse(error);

@@ -21,6 +21,7 @@ import {
 } from "@/lib/services/receipts";
 import { listFoodGroups } from "@/lib/services/categories";
 import { getPresetPeriods } from "@/lib/filters";
+import { requireOwnerId } from "@/lib/request-owner";
 import { queryRecordFromSearchParams } from "@/lib/validations/expense";
 import { receiptQuerySchema } from "@/lib/validations/receipt";
 import type { ReceiptStatus } from "@/types";
@@ -42,6 +43,7 @@ function statusLabel(status: ReceiptStatus): string {
 }
 
 export default async function ReceiptsPage({ searchParams }: ReceiptsPageProps) {
+  const ownerId = await requireOwnerId();
   const rawParams = await searchParams;
   const parsedQuery = receiptQuerySchema.safeParse(
     queryRecordFromSearchParams(rawParams),
@@ -52,17 +54,19 @@ export default async function ReceiptsPage({ searchParams }: ReceiptsPageProps) 
   const presetPeriods = getPresetPeriods(APP_TIMEZONE);
 
   const [groups, receipts, analytics, overview, problems] = await Promise.all([
-    listFoodGroups(),
+    listFoodGroups(ownerId),
     listReceipts(
+      ownerId,
       { ...resolved, status, categoryId: query.categoryId },
       100,
     ),
     getReceiptAnalytics(
+      ownerId,
       { ...resolved, categoryId: query.categoryId },
       APP_TIMEZONE,
     ),
-    getReceiptOverview(),
-    listProblemReceipts(10),
+    getReceiptOverview(ownerId),
+    listProblemReceipts(ownerId, 10),
   ]);
 
   const problemCount = overview.counts.PENDING + overview.counts.FAILED;

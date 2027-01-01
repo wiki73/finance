@@ -39,6 +39,7 @@ function hasFiscalTriple(
 }
 
 async function findExistingByFiscal(
+  ownerId: string,
   fiscal: ReceiptFiscalData,
   excludeReceiptId?: string,
 ): Promise<{ id: string } | null> {
@@ -46,6 +47,7 @@ async function findExistingByFiscal(
 
   return prisma.receipt.findFirst({
     where: {
+      ownerId,
       fn: fiscal.fn,
       fd: fiscal.fd,
       fpd: fiscal.fpd,
@@ -73,9 +75,9 @@ function parsedItemsCreateData(
   });
 }
 
-async function loadFoodGroups(): Promise<CategoryDTO[]> {
+async function loadFoodGroups(ownerId: string): Promise<CategoryDTO[]> {
   try {
-    return await listFoodGroups();
+    return await listFoodGroups(ownerId);
   } catch (error) {
     console.error("Failed to load product groups for receipt import", error);
     return [];
@@ -83,6 +85,7 @@ async function loadFoodGroups(): Promise<CategoryDTO[]> {
 }
 
 async function createReviewReceipt(
+  ownerId: string,
   email: IncomingReceiptEmail,
   result: {
     status: "PENDING" | "FAILED";
@@ -99,6 +102,7 @@ async function createReviewReceipt(
   try {
     const receipt = await prisma.receipt.create({
       data: {
+        ownerId,
         externalMessageId: email.externalMessageId,
         senderEmail: email.senderEmail.toLowerCase(),
         subject: email.subject || null,
@@ -122,7 +126,7 @@ async function createReviewReceipt(
     });
 
     if (result.items.some((item) => !matchFoodGroupForItem(item.name, foodGroups))) {
-      queueReceiptItemClassification(receipt.id);
+      queueReceiptItemClassification(ownerId, receipt.id);
     }
 
     return {
@@ -141,6 +145,7 @@ async function createReviewReceipt(
 /// Imports an email as an independent Receipt with its own parsed fields and
 /// items. It intentionally never creates or modifies an Expense.
 export async function ingestReceiptEmail(
+  ownerId: string,
   email: IncomingReceiptEmail,
 ): Promise<IngestOutcome> {
   const accountingStart = startOfZonedDay(
@@ -155,8 +160,8 @@ export async function ingestReceiptEmail(
     };
   }
 
-  const existingMessage = await prisma.receipt.findUnique({
-    where: { externalMessageId: email.externalMessageId },
+  const existingMessage = await prisma.receipt.findFirst({
+    where: { ownerId, externalMessageId: email.externalMessageId },
     select: { id: true },
   });
   if (existingMessage) {
@@ -169,7 +174,7 @@ export async function ingestReceiptEmail(
 
   const allowedMerchants = getAllowedReceiptMerchants();
   const parsed = parseReceiptEmail(email, APP_TIMEZONE);
-  const foodGroups = await loadFoodGroups();
+  const foodGroups = await loadFoodGroups(ownerId);
 
   if (!parsed.ok) {
     if (
@@ -189,7 +194,7 @@ export async function ingestReceiptEmail(
       };
     }
 
-    const fiscalDuplicate = await findExistingByFiscal(parsed.fiscal);
+    const fiscalDuplicate = await findExistingByFiscal(ownerId, parsed.fiscal);
     if (fiscalDuplicate) {
       return {
         outcome: "skipped",
@@ -198,7 +203,7 @@ export async function ingestReceiptEmail(
       };
     }
 
-    return createReviewReceipt(email, parsed, foodGroups);
+    return createReviewReceipt(ownerId, email, parsed, foodGroups);
   }
 
   const receipt = parsed.receipt;
@@ -217,7 +222,7 @@ export async function ingestReceiptEmail(
     };
   }
 
-  const fiscalDuplicate = await findExistingByFiscal(receipt.fiscal);
+  const fiscalDuplicate = await findExistingByFiscal(ownerId, receipt.fiscal);
   if (fiscalDuplicate) {
     return {
       outcome: "skipped",
@@ -229,6 +234,7 @@ export async function ingestReceiptEmail(
   try {
     const created = await prisma.receipt.create({
       data: {
+        ownerId,
         externalMessageId: email.externalMessageId,
         senderEmail: email.senderEmail.toLowerCase(),
         subject: email.subject || null,
@@ -252,7 +258,7 @@ export async function ingestReceiptEmail(
 
     // Optional, budget-aware background pass for items that local rules could
     // not classify. It never blocks the import.
-    queueReceiptItemClassification(created.id);
+    queueReceiptItemClassification(ownerId, created.id);
 
     return {
       outcome: "imported",
@@ -270,9 +276,12 @@ export async function ingestReceiptEmail(
  * Re-runs the parser against the stored email text. This is used after parser
  * fixes or for FAILED/PENDING receipts that a user wants to process again.
  */
-export async function reparseReceipt(receiptId: string): Promise<IngestOutcome> {
-  const existing = await prisma.receipt.findUnique({
-    where: { id: receiptId },
+export async function reparseReceipt(
+  ownerId: string,
+  receiptId: string,
+): Promise<IngestOutcome> {
+  const existing = await prisma.receipt.findFirst({
+    where: { id: receiptId, ownerId },
     select: {
       id: true,
       expenseId: true,
@@ -322,7 +331,7 @@ export async function reparseReceipt(receiptId: string): Promise<IngestOutcome> 
 
   const allowedMerchants = getAllowedReceiptMerchants();
   const parsed = parseReceiptEmail(email, APP_TIMEZONE);
-  const foodGroups = await loadFoodGroups();
+  const foodGroups = await loadFoodGroups(ownerId);
 
   if (!parsed.ok) {
     if (
@@ -359,7 +368,9 @@ export async function reparseReceipt(receiptId: string): Promise<IngestOutcome> 
       },
     });
 
-    if (parsed.items.length > 0) queueReceiptItemClassification(receiptId);
+    if (parsed.items.length > 0) {
+      queueReceiptItemClassification(ownerId, receiptId);
+    }
 
     return {
       outcome: parsed.status === "PENDING" ? "pending" : "failed",
@@ -390,6 +401,7 @@ export async function reparseReceipt(receiptId: string): Promise<IngestOutcome> 
   }
 
   const fiscalDuplicate = await findExistingByFiscal(
+    ownerId,
     parsed.receipt.fiscal,
     receiptId,
   );
@@ -423,7 +435,7 @@ export async function reparseReceipt(receiptId: string): Promise<IngestOutcome> 
       },
     });
 
-    queueReceiptItemClassification(receiptId);
+    queueReceiptItemClassification(ownerId, receiptId);
 
     return {
       outcome: "imported",

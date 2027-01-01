@@ -12,6 +12,7 @@ import { ArrowLeftIcon } from "@/components/icons";
 import { APP_TIMEZONE } from "@/lib/config";
 import { getPresetPeriods, resolveExpenseFilter } from "@/lib/filters";
 import { formatMoney } from "@/lib/format";
+import { requireOwnerId } from "@/lib/request-owner";
 import { getFinanceAnalytics } from "@/lib/services/analytics";
 import { getAiOverview } from "@/lib/services/ai";
 import { listCategories } from "@/lib/services/categories";
@@ -34,6 +35,7 @@ type AnalyticsPageProps = {
 export default async function FinanceAnalyticsPage({
   searchParams,
 }: AnalyticsPageProps) {
+  const ownerId = await requireOwnerId();
   const rawParams = await searchParams;
   const parsedQuery = expenseQuerySchema.safeParse(
     queryRecordFromSearchParams(rawParams),
@@ -43,9 +45,9 @@ export default async function FinanceAnalyticsPage({
   const presetPeriods = getPresetPeriods(APP_TIMEZONE);
 
   const [categories, analytics, aiOverview] = await Promise.all([
-    listCategories(),
-    getFinanceAnalytics(filter, APP_TIMEZONE),
-    getAiOverview(),
+    listCategories(ownerId),
+    getFinanceAnalytics(ownerId, filter, APP_TIMEZONE),
+    getAiOverview(ownerId),
   ]);
 
   function makeHref(values: { from?: string; to?: string; allTime?: boolean }): string {

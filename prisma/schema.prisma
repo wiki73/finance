@@ -51,7 +51,8 @@ enum ItemCategorySource {
 
 model Category {
   id        String        @id @default(cuid())
-  name      String        @unique
+  ownerId   String
+  name      String
   color     String        @default("#6B7280")
   icon      String        @default("🏷️")
   createdAt DateTime      @default(now())
@@ -63,12 +64,14 @@ model Category {
   expenses  Expense[]
   foodItems ReceiptItem[] @relation("ReceiptItemFoodGroup")
 
-  @@index([parentId])
+  @@unique([ownerId, name])
+  @@index([ownerId, parentId])
   @@map("categories")
 }
 
 model Expense {
   id             String          @id @default(cuid())
+  ownerId        String
   /// Integer amount in minor currency units (e.g. 12550 = 125.50 RUB).
   amount         Int
   currency       String          @default("RUB") @db.VarChar(3)
@@ -94,11 +97,11 @@ model Expense {
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
 
-  @@index([spentAt])
-  @@index([categoryId, spentAt])
-  @@index([aiStatus, aiRunAt])
-  @@index([origin, type, spentAt])
-  @@index([type, spentAt])
+  @@index([ownerId, spentAt])
+  @@index([ownerId, categoryId, spentAt])
+  @@index([ownerId, aiStatus, aiRunAt])
+  @@index([ownerId, origin, type, spentAt])
+  @@index([ownerId, type, spentAt])
   @@map("expenses")
 }
 
@@ -110,11 +113,12 @@ enum ReceiptStatus {
 
 model Receipt {
   id                String        @id @default(cuid())
+  ownerId           String
   /// Optional explicit link to a finance operation. New imports stay unlinked.
   expenseId         String?
   expense           Expense?      @relation(fields: [expenseId], references: [id], onDelete: SetNull)
   /// RFC Message-ID (or a stable IMAP fallback) used to avoid importing the same email twice.
-  externalMessageId String?       @unique
+  externalMessageId String?
   senderEmail       String?
   subject           String?
   /// Parsed purchase data. Stored on the receipt itself so the receipts module
@@ -138,13 +142,14 @@ model Receipt {
   createdAt         DateTime      @default(now())
   items             ReceiptItem[]
 
-  /// PostgreSQL keeps multiple NULL values, so this constraint only applies to
-  /// receipts that contain the full fiscal triple.
-  @@unique([fn, fd, fpd])
-  @@index([expenseId])
-  @@index([status])
-  @@index([receivedAt])
-  @@index([spentAt])
+  /// PostgreSQL keeps multiple NULL values, so these constraints only apply to
+  /// receipts that contain the value; uniqueness is per owner.
+  @@unique([ownerId, externalMessageId])
+  @@unique([ownerId, fn, fd, fpd])
+  @@index([ownerId, expenseId])
+  @@index([ownerId, status])
+  @@index([ownerId, receivedAt])
+  @@index([ownerId, spentAt])
   @@map("receipts")
 }
 
@@ -175,6 +180,7 @@ model ReceiptItem {
 /// (850 = 8.50% per year) to keep calculations deterministic.
 model SavingsAccount {
   id            String            @id @default(cuid())
+  ownerId       String
   name          String
   amount        Int               @default(0)
   currency      String            @default("RUB") @db.VarChar(3)
@@ -183,6 +189,7 @@ model SavingsAccount {
   updatedAt     DateTime          @updatedAt
   snapshots     SavingsSnapshot[]
 
+  @@index([ownerId])
   @@map("savings_accounts")
 }
 
@@ -203,13 +210,15 @@ model SavingsSnapshot {
 /// invalidate entries automatically.
 model AiClassificationCache {
   id          String   @id @default(cuid())
+  ownerId     String
   kind        String
-  cacheKey    String   @unique
+  cacheKey    String
   categoryId  String?
   foodGroupId String?
   confidence  Float?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
+  @@unique([ownerId, cacheKey])
   @@map("ai_classification_cache")
 }
